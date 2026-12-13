@@ -36,7 +36,7 @@ for dir in "$agent" "$full"; do
     # The bridge and the wired backhaul port are independent; the port must not be the bridge.
     grep -q "option bridge_iface 'br-lan'" "$config"
     grep -q "option backhaul_wire_iface 'wan'" "$config"
-    grep -qxF 'PKG_RELEASE:=9' "$dir/Makefile"
+    grep -qxF 'PKG_RELEASE:=10' "$dir/Makefile"
     # shellcheck disable=SC2016
     grep -qF '/brif/$wire' "$dir/files/prplmesh.init"
     [[ -f "$dir/patches/140-separate-bridge-and-wired-backhaul.patch" ]]

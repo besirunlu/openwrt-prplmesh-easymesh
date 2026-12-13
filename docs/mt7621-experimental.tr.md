@@ -13,8 +13,8 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r9.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
-| `prplmesh-mt7621-full-6.0.1-r9.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r10.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r10.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
 Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
@@ -67,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r9.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r9.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r10.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r10.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r9.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r10.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
@@ -256,3 +256,9 @@ geç/yinelenen/ilgisiz yanıtlar reddediliyor. hostapd'nin reddettiği ya da ona
 bekleyen kayıt oluşturmuyor ve controller'a açık hata olarak bildiriliyor. Rapor alanları
 little-endian çözülüyor, istekteki operating class birincil kanalın 20 MHz sınıfı oluyor. Desteklenmeyen
 cross ölçümler istenmiyor ve uydurulmuyor. Donanımda doğrulanmadı.
+
+r10 (r9 incelemesi): rapor kanalı artık istenen birincil kanalla ya da rapordaki geniş operating
+class'ın merkez kanalıyla (class 128, kanal 122, birincil 116) eşleştiriliyor; token 0 yanıtı,
+aynı BSS/kanal için son 10 sn içinde kapanmış önceki bir isteğin geç/yinelenen yanıtı olabileceğinden
+kabul edilmiyor; başarılı beacon ölçümü (downlink RCPI) uplink RSSI'dan ayrı saklanıp hedef AP için
+güvenilir ölçüm sayılıyor; genel hostapd FAIL yanıtı "802.11k desteklenmiyor" anlamına gelmiyor.

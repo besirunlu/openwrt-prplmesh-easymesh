@@ -1,6 +1,6 @@
 --- a/common/beerocks/bwl/nl80211/beacon_report.h
 +++ b/common/beerocks/bwl/nl80211/beacon_report.h
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,218 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent
 + *
 + * This code is subject to the terms of the BSD+Patent license.
@@ -156,6 +156,32 @@
 +    return true;
 +}
 +
++inline std::string hex_byte(uint8_t v)
++{
++    static const char digits[] = "0123456789abcdef";
++    return std::string() + digits[v >> 4] + digits[v & 0x0f];
++}
++
++/** Two octets, little endian as on the air, independent of the host byte order. */
++inline std::string hex_le16(uint16_t v) { return hex_byte(uint8_t(v & 0xff)) + hex_byte(uint8_t(v >> 8)); }
++
++/**
++ * Fixed part of the measurement request element body that REQ_BEACON takes as a hex string:
++ * operating class, channel, randomization interval (2, LE), measurement duration (2, LE),
++ * measurement mode, BSSID, followed by the reporting detail subelement (id 2, length 1).
++ */
++inline std::string build_beacon_request_body(uint8_t op_class, uint8_t channel, uint16_t rand_ival,
++                                             uint16_t duration, uint8_t measurement_mode,
++                                             const uint8_t bssid[6], uint8_t reporting_detail)
++{
++    std::string body = hex_byte(op_class) + hex_byte(channel) + hex_le16(rand_ival) +
++                       hex_le16(duration) + hex_byte(measurement_mode);
++    for (int i = 0; i < 6; ++i) {
++        body += hex_byte(bssid[i]);
++    }
++    return body + hex_byte(2) + hex_byte(1) + hex_byte(reporting_detail);
++}
++
 +/**
 + * Operating class to put in a beacon request for the channel to measure. Beacon requests name the
 + * channel a station has to listen on, so they must use a 20 MHz operating class whose channel
@@ -220,7 +246,36 @@
  
      if (req.op_class <= 0) {
          LOG(WARNING) << __func__ << " op_class not set!";
-@@ -544,14 +555,21 @@
+@@ -493,24 +504,10 @@
+                       " " + // Destination MAC Address
+                       "req_mode=" + beerocks::string_utils::int_to_hex_string(req_mode, 2) +
+                       " " + // Measurements Request Mode
+-                      beerocks::string_utils::int_to_hex_string(op_class, 2) +
+-                      beerocks::string_utils::int_to_hex_string(req.channel, 2) +
+-                      beerocks::string_utils::int_to_hex_string(htobe16(req.rand_ival), 4) +
+-                      beerocks::string_utils::int_to_hex_string(htobe16(req.duration), 4) +
+-                      beerocks::string_utils::int_to_hex_string(measurement_mode, 2) +
+-                      beerocks::string_utils::int_to_hex_string(req.bssid.oct[0], 2) +
+-                      beerocks::string_utils::int_to_hex_string(req.bssid.oct[1], 2) +
+-                      beerocks::string_utils::int_to_hex_string(req.bssid.oct[2], 2) +
+-                      beerocks::string_utils::int_to_hex_string(req.bssid.oct[3], 2) +
+-                      beerocks::string_utils::int_to_hex_string(req.bssid.oct[4], 2) +
+-                      beerocks::string_utils::int_to_hex_string(req.bssid.oct[5], 2) +
+-                      // Reporting detail subelement
+-                      // subelement id (2):
+-                      beerocks::string_utils::int_to_hex_string(2, 2) +
+-                      // length:
+-                      beerocks::string_utils::int_to_hex_string(1, 2) +
+-                      // value:
+-                      beerocks::string_utils::int_to_hex_string(req.reporting_detail, 2);
++                      // Request body: little-endian fields on any host byte order
++                      beacon11k::build_beacon_request_body(op_class, req.channel, req.rand_ival,
++                                                           req.duration, measurement_mode,
++                                                           req.bssid.oct, req.reporting_detail);
+ 
+     if (req.use_optional_ap_ch_report != 0) {
+         if (req.channel != 255) {
+@@ -544,14 +541,21 @@
      // Print the command
      LOG(DEBUG) << __func__ << " - " << cmd;
  
@@ -247,7 +302,7 @@
  
      return true;
  }
-@@ -671,117 +689,81 @@
+@@ -671,117 +675,81 @@
  
      case Event::RRM_Beacon_Request_Status: {
  
@@ -448,7 +503,7 @@
              if (sinfo[NL80211_SURVEY_INFO_CHANNEL_TIME]) {
 --- a/agent/src/beerocks/fronthaul_manager/monitor/beacon_pending.h
 +++ b/agent/src/beerocks/fronthaul_manager/monitor/beacon_pending.h
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,402 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent
 + *
 + * This code is subject to the terms of the BSD+Patent license.
@@ -465,6 +520,8 @@
 +
 +namespace beerocks {
 +namespace beacon11k_pending {
++
++using clk = std::chrono::steady_clock;
 +
 +/**
 + * Report mode values used between the monitor and the controller for a request that was not
@@ -497,6 +554,7 @@
 +    std::string bssid; // BSSID reported by the station, lower case
 +    int token = 0;
 +    uint8_t channel = 0;
++    uint8_t op_class = 0;
 +    /** false for a report mode answer without a report (late/incapable/refused) */
 +    bool has_report = true;
 +};
@@ -508,8 +566,91 @@
 +    BSSID_MISMATCH,
 +    CHANNEL_MISMATCH,
 +    TOKEN_ZERO_NOT_UNIQUE, // token 0 cannot be told apart from another outstanding request
-+    TOKEN_ZERO_NOT_ALLOWED // token 0 and the request has no specific BSSID to match on
++    TOKEN_ZERO_NOT_ALLOWED, // token 0 and the request has no specific BSSID to match on
++    TOKEN_ZERO_RECENTLY_CLOSED // token 0 and an earlier request for the same BSS and channel ended
++                               // recently: the report may be its late or repeated answer
 +};
++
++/**
++ * Width in MHz of the channels of an operating class, 20 for classes that are not wider. In the
++ * wide classes the channel number counts the center of the block, not the primary channel.
++ */
++inline int op_class_width_mhz(uint8_t op_class)
++{
++    switch (op_class) {
++    case 83:
++    case 84:
++    case 116:
++    case 117:
++    case 119:
++    case 120:
++    case 122:
++    case 123:
++    case 126:
++    case 127:
++        return 40;
++    case 128:
++    case 130: // 80+80: each segment is an 80 MHz block
++        return 80;
++    case 129:
++        return 160;
++    default:
++        return 20;
++    }
++}
++
++/** Center channel of the block of the given width that contains a 5 GHz primary channel, 0 if none. */
++inline unsigned block_center_channel(unsigned primary, int width_mhz)
++{
++    unsigned base = 0;
++    if (primary >= 36 && primary <= 64) {
++        base = 36;
++    } else if (primary >= 100 && primary <= 144) {
++        base = 100;
++    } else if (primary >= 149 && primary <= 177) {
++        base = 149;
++    } else {
++        return 0;
++    }
++    const unsigned index = (primary - base) / 4;
++    switch (width_mhz) {
++    case 40:
++        return base + 8 * (index / 2) + 2;
++    case 80:
++        return base + 16 * (index / 4) + 6;
++    case 160:
++        return base + 32 * (index / 8) + 14;
++    default:
++        return 0;
++    }
++}
++
++/**
++ * Whether a report that names (operating class, channel) was taken on the channel that was
++ * requested (given by its primary channel). A report either repeats the primary channel or, in a
++ * wide operating class, names the center channel of the block that contains it (for example class
++ * 128, channel 122 for primary channel 116). The width comes from the report's own operating
++ * class; a channel that is neither the primary nor that block's center does not match.
++ */
++inline bool report_channel_matches(uint8_t requested_primary, uint8_t reported_op_class,
++                                   uint8_t reported_channel)
++{
++    if (requested_primary == kAnyChannel) {
++        return true;
++    }
++    if (reported_channel == requested_primary) {
++        return true;
++    }
++    const int width = op_class_width_mhz(reported_op_class);
++    if (width == 20) {
++        return false;
++    }
++    if (requested_primary <= 14) { // 2.4 GHz 40 MHz: the center is two channels away
++        return width == 40 &&
++               (reported_channel == requested_primary + 2 || reported_channel + 2 == requested_primary);
++    }
++    return block_center_channel(requested_primary, width) == reported_channel;
++}
 +
 +/** The all-ones BSSID asks for reports of any BSS. */
 +inline const std::string &wildcard_bssid()
@@ -541,8 +682,9 @@
 + */
 +class Table {
 +public:
-+    explicit Table(std::chrono::milliseconds timeout = std::chrono::milliseconds(5000))
-+        : m_timeout(timeout)
++    explicit Table(std::chrono::milliseconds timeout = std::chrono::milliseconds(5000),
++                   std::chrono::milliseconds quarantine = std::chrono::milliseconds(10000))
++        : m_timeout(timeout), m_quarantine(quarantine)
 +    {
 +    }
 +
@@ -557,6 +699,7 @@
 +        for (auto it = m_pending.begin(); it != m_pending.end();) {
 +            if (now - it->time >= m_timeout) {
 +                expired.push_back(*it);
++                close(*it, now);
 +                it = m_pending.erase(it);
 +            } else {
 +                ++it;
@@ -586,6 +729,7 @@
 +                return true;
 +            }
 +            removed = *it;
++            close(*it, clk::now());
 +            m_pending.erase(it);
 +            return true;
 +        }
@@ -610,7 +754,7 @@
 +            return is_wildcard_bssid(p.bssid) || p.bssid == resp.bssid;
 +        };
 +        auto channel_ok = [&](const sPending &p) {
-+            return p.channel == kAnyChannel || p.channel == resp.channel;
++            return report_channel_matches(p.channel, resp.op_class, resp.channel);
 +        };
 +
 +        std::vector<sPending>::iterator chosen = m_pending.end();
@@ -633,6 +777,7 @@
 +                return eMatch::TOKEN_ZERO_NOT_UNIQUE;
 +            }
 +            paired = *chosen;
++            close(*chosen, now);
 +            m_pending.erase(chosen);
 +            return eMatch::MATCHED;
 +        }
@@ -674,16 +819,49 @@
 +            if (found > 1) {
 +                return eMatch::TOKEN_ZERO_NOT_UNIQUE;
 +            }
++            // Without a token a late or repeated answer of an earlier request for the same BSS
++            // and channel looks exactly like the answer of this one: do not guess.
++            if (closed_recently(*chosen, now)) {
++                return eMatch::TOKEN_ZERO_RECENTLY_CLOSED;
++            }
 +        }
 +
 +        paired = *chosen;
 +        if (--chosen->remaining_reports <= 0) {
++            close(*chosen, now);
 +            m_pending.erase(chosen);
 +        }
 +        return eMatch::MATCHED;
 +    }
 +
 +private:
++    struct sClosed {
++        std::string sta_mac;
++        std::string bssid;
++        uint8_t channel = 0;
++        clk::time_point time;
++    };
++
++    void close(const sPending &p, clk::time_point now)
++    {
++        // forget entries that cannot produce a late answer any more
++        for (auto it = m_closed.begin(); it != m_closed.end();) {
++            it = (now - it->time >= m_quarantine) ? m_closed.erase(it) : it + 1;
++        }
++        m_closed.push_back({p.sta_mac, p.bssid, p.channel, now});
++    }
++
++    bool closed_recently(const sPending &p, clk::time_point now) const
++    {
++        for (const auto &c : m_closed) {
++            if (c.sta_mac == p.sta_mac && c.bssid == p.bssid && c.channel == p.channel &&
++                now - c.time < m_quarantine) {
++                return true;
++            }
++        }
++        return false;
++    }
++
 +    template <typename Candidates>
 +    static eMatch bssid_mismatch_or_channel(const Candidates &candidates, const sResponse &resp)
 +    {
@@ -696,7 +874,9 @@
 +    }
 +
 +    std::chrono::milliseconds m_timeout;
++    std::chrono::milliseconds m_quarantine;
 +    std::vector<sPending> m_pending;
++    std::vector<sClosed> m_closed;
 +};
 +
 +inline const char *to_string(eMatch m)
@@ -716,6 +896,8 @@
 +        return "dialog token 0 matches several outstanding requests";
 +    case eMatch::TOKEN_ZERO_NOT_ALLOWED:
 +        return "dialog token 0 and no specific BSSID requested";
++    case eMatch::TOKEN_ZERO_RECENTLY_CLOSED:
++        return "dialog token 0 and an earlier request for the same BSS and channel ended recently";
 +    }
 +    return "?";
 +}
@@ -803,7 +985,7 @@
          // TODO: If ack == 0, remove the request?
  
          // Update the dialog token for the STA
-@@ -1944,6 +1991,62 @@
+@@ -1944,6 +1991,63 @@
      } break;
  
      case Event::RRM_Beacon_Response: {
@@ -817,7 +999,8 @@
 +            resp.sta_mac = tlvf::mac_to_string((sMacAddr &)hal_report->sta_mac);
 +            resp.bssid   = tlvf::mac_to_string((sMacAddr &)hal_report->bssid);
 +            resp.token   = hal_report->dialog_token;
-+            resp.channel = hal_report->channel;
++            resp.channel  = hal_report->channel;
++            resp.op_class = hal_report->op_class;
 +            // an answer without a measurement (late/incapable/refused) carries no report
 +            resp.has_report = (hal_report->rep_mode == 0);
 +
@@ -866,7 +1049,7 @@
          /* TODO: The AP Manager already handles all the related stuff for
           * Beacon Metrics Response, remove this case.
           */
-@@ -2384,6 +2487,28 @@
+@@ -2384,6 +2488,28 @@
  //     ;
  // }
  
@@ -897,10 +1080,34 @@
      if (!m_slave_client) {
 --- a/controller/src/beerocks/master/db/measurement_validity.h
 +++ b/controller/src/beerocks/master/db/measurement_validity.h
-@@ -131,6 +131,13 @@
-                                       current_phy_rate_100kb);
+@@ -132,6 +132,38 @@
  }
  
+ /**
++ * RCPI of an 802.11k beacon report: the downlink signal the CLIENT measured from an AP. It is a
++ * different quantity than the uplink RSSI the AP measures from the client (cross/passive RSSI);
++ * the two are stored, validated and judged separately and never converted into one another.
++ */
++constexpr int kMaxValidRcpi = 220;
++
++inline bool is_valid_rcpi(unsigned rcpi) { return rcpi <= unsigned(kMaxValidRcpi); }
++
++inline bool is_trusted_rcpi(unsigned rcpi, int64_t age_ms)
++{
++    return is_valid_rcpi(rcpi) && age_ms >= 0 && age_ms <= kMaxMeasurementAgeMs;
++}
++
++/**
++ * The target AP of a steering decision needs a trusted measurement of the client: either the
++ * uplink RSSI measured by that AP, or a downlink beacon measurement taken by the client on that
++ * AP's BSS. Each is judged by its own validity and freshness; neither stands in for the other's
++ * value, and a failed or missing measurement of either kind is no measurement.
++ */
++inline bool target_measurement_trusted(bool uplink_rssi_trusted, bool beacon_rcpi_trusted)
++{
++    return uplink_rssi_trusted || beacon_rcpi_trusted;
++}
++
 +/** Beacon report modes used by the agent for a request that was not performed (never by a station). */
 +constexpr uint8_t kBeaconRepModeRequestRefused  = 0x80;
 +constexpr uint8_t kBeaconRepModeNotAcknowledged = 0x81;
@@ -908,9 +1115,10 @@
 +/** An answer without a measurement: nothing to use, nothing to repeat. */
 +inline bool beacon_answer_without_measurement(uint8_t rep_mode) { return rep_mode != 0; }
 +
- /**
++/**
   * Whether unassociated STA link metrics may be requested from an agent. The agent has to
   * advertise the capability (on the operating channel or also on other channels); an agent that
+  * did not is never asked, and nothing is assumed about agents whose capabilities are unknown.
 --- a/controller/src/beerocks/master/tasks/optimal_path_task.cpp
 +++ b/controller/src/beerocks/master/tasks/optimal_path_task.cpp
 @@ -51,6 +51,22 @@
@@ -1004,7 +1212,38 @@
          state = REQUEST_CROSS_RSSI_MEASUREMENTS;
          break;
      }
-@@ -1863,6 +1910,28 @@
+@@ -1632,9 +1679,17 @@
+             const auto target_key =
+                 target_radio.empty() ? std::string() : measurement_key(database, target_radio, sta_mac);
+             int8_t tgt_rssi = beerocks::RSSI_INVALID, tgt_packets = -1;
+-            const bool target_trusted =
++            const bool target_uplink_trusted =
+                 !target_key.empty() &&
+                 station->get_cross_rx_rssi(target_key, tgt_rssi, tgt_packets);
++            // A successful 802.11k beacon measurement of the target (downlink RCPI seen by the
++            // client) is kept in its own store and judged on its own validity and age; it is not
++            // converted into an uplink RSSI and the uplink value is not used as an RCPI.
++            uint8_t tgt_rcpi                  = beerocks::RCPI_INVALID;
++            const bool target_beacon_trusted =
++                !target_radio.empty() && station->get_trusted_beacon_rcpi(target_radio, tgt_rcpi);
++            const bool target_trusted = prplmesh::controller::measurement::target_measurement_trusted(
++                target_uplink_trusted, target_beacon_trusted);
+ 
+             // PHY rates older than the validity window are as good as missing; the RX rate is
+             // used for the decision and has its own age.
+@@ -1650,7 +1705,10 @@
+                 TASK_LOG(WARNING) << "optimal_path_task: not steering " << sta_mac
+                                   << ": no trusted measurement (current rssi=" << int(cur_rssi)
+                                   << " trusted=" << int(cur_trusted) << ", target " << chosen_bssid
+-                                  << " rssi=" << int(tgt_rssi) << " trusted=" << int(target_trusted)
++                                  << " uplink_rssi=" << int(tgt_rssi)
++                                  << " uplink_trusted=" << int(target_uplink_trusted)
++                                  << " beacon_rcpi=" << int(tgt_rcpi)
++                                  << " beacon_trusted=" << int(target_beacon_trusted)
+                                   << ", phy_rate_100kb=" << phy_rate_100kb
+                                   << ", phy_age_ms=" << phy_age << ")";
+                 finish();
+@@ -1863,6 +1921,28 @@
          auto bssid     = tlvf::mac_to_string(response->params().bssid);
          auto radio_mac = database.get_bss_parent_radio(bssid);
          TASK_LOG(INFO) << "response for beacon measurement request was received on bssid " << bssid;
@@ -1064,26 +1303,22 @@
  #include "../db/db_algo.h"
  #include "../son_actions.h"
  #include "optimal_path_task.h"
-@@ -354,6 +355,27 @@
+@@ -354,6 +355,23 @@
          TASK_LOG(DEBUG) << "response for beacon measurement request was received from hostapd "
                          << mac;
  
 +#ifdef PRPLMESH_STOCK_OPENWRT_UCI
 +        if (response->params().rep_mode != 0) {
 +            // Explicit answer without a measurement: stop probing instead of waiting for the
-+            // attempts to run out. hostapd refusing the request (it knows the station did not
-+            // advertise beacon reports) is a known incapability; a missing acknowledgement or a
-+            // late/refused report leaves the capability unconfirmed.
-+            const bool refused = response->params().rep_mode ==
-+                                 prplmesh::controller::measurement::kBeaconRepModeRequestRefused;
++            // attempts to run out. A generic hostapd FAIL has several possible causes (station
++            // state, missing capability bits, resources), so neither it nor a missing
++            // acknowledgement nor a late/refused report proves that the client lacks 802.11k:
++            // the capability stays unconfirmed.
 +            TASK_LOG(INFO) << "802.11k beacon measurement of " << sta_mac
-+                           << (refused ? " refused by hostapd (not supported)"
-+                                       : " unavailable (no usable report)")
-+                           << ", report mode " << int(response->params().rep_mode);
-+            if (!refused) {
-+                if (auto sta = database.get_station(tlvf::mac_from_string(sta_mac))) {
-+                    sta->beacon_measurement_probe_unanswered = true;
-+                }
++                           << " unavailable, report mode " << int(response->params().rep_mode)
++                           << ", capability unconfirmed";
++            if (auto sta = database.get_station(tlvf::mac_from_string(sta_mac))) {
++                sta->beacon_measurement_probe_unanswered = true;
 +            }
 +            state = REQUEST_RSSI_MEASUREMENT_WAIT;
 +            break;
@@ -1137,3 +1372,51 @@
      monitor_db mon_db;
      monitor_rssi mon_rssi;
  #ifdef FEATURE_PRE_ASSOCIATION_STEERING
+--- a/controller/src/beerocks/master/db/station.h
++++ b/controller/src/beerocks/master/db/station.h
+@@ -178,6 +178,11 @@
+     int get_client_locating_task_id(bool new_connection);
+ 
+     bool get_beacon_measurement(const std::string &ap_mac_, uint8_t &rcpi, uint8_t &rsni);
++    /**
++     * Downlink RCPI the client reported for an AP in a beacon measurement, if it is valid and
++     * recent. Separate from the uplink RSSI of get_cross_rx_rssi().
++     */
++    bool get_trusted_beacon_rcpi(const std::string &ap_mac_, uint8_t &rcpi) const;
+     void set_beacon_measurement(const std::string &ap_mac_, uint8_t rcpi, uint8_t rsni);
+     bool get_cross_rx_rssi(const std::string &ap_mac_, int8_t &rssi, int8_t &rx_packets);
+     void set_cross_rx_rssi(const std::string &ap_mac_, int8_t rssi, int8_t rx_packets);
+--- a/controller/src/beerocks/master/db/station.cpp
++++ b/controller/src/beerocks/master/db/station.cpp
+@@ -57,6 +57,10 @@
+     return m_client_locating_task_id_exist_connection;
+ }
+ 
++namespace {
++int64_t age_ms_since(const std::chrono::steady_clock::time_point &t);
++} // namespace
++
+ class Station::beacon_measurement {
+ public:
+     beacon_measurement(const std::string &ap_mac_, uint8_t rcpi_, uint8_t rsni_) : ap_mac(ap_mac_)
+@@ -99,6 +103,20 @@
+     return true;
+ }
+ 
++bool Station::get_trusted_beacon_rcpi(const std::string &ap_mac_, uint8_t &rcpi) const
++{
++    auto it = m_beacon_measurements.find(ap_mac_);
++    if (it == m_beacon_measurements.end()) {
++        return false;
++    }
++    if (!prplmesh::controller::measurement::is_trusted_rcpi(it->second->rcpi,
++                                                            age_ms_since(it->second->timestamp))) {
++        return false;
++    }
++    rcpi = it->second->rcpi;
++    return true;
++}
++
+ void Station::set_beacon_measurement(const std::string &ap_mac_, uint8_t rcpi, uint8_t rsni)
+ {
+     auto it = m_beacon_measurements.find(ap_mac_);

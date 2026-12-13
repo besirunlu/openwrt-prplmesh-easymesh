@@ -240,7 +240,7 @@ Hardware feedback on r8: failed measurements no longer overwrote valid PHY value
 ### What r9 does
 
 - `beacon_report.h` (HAL) decodes the report and the `REQ_BEACON` reply with checked, host-independent code; `beacon_pending.h` (monitor) holds outstanding requests and the pairing rules (see the experimental document). Both are unit-tested by replaying hostapd event lines.
-- Refused requests, unacknowledged requests (ack=0) and station answers without a report are reported to the controller with an explicit report mode (0x80 refused by hostapd, 0x81 not acknowledged; bit 7 is reserved in the standard and never sent by a station). The controller records the AP as having no 802.11k measurement and does not request it again. A refusal by hostapd marks the client as not supporting beacon measurement; the other cases leave the capability unconfirmed. No 1905.1 Beacon Metrics Response is generated for these.
+- Refused requests, unacknowledged requests (ack=0) and station answers without a report are reported to the controller with an explicit report mode (0x80 refused by hostapd, 0x81 not acknowledged; bit 7 is reserved in the standard and never sent by a station). The controller records the AP as having no 802.11k measurement and does not request it again. A generic hostapd `FAIL` has several possible causes, so it does not mark the client as lacking 802.11k; the capability stays unconfirmed in every such case. No 1905.1 Beacon Metrics Response is generated for these.
 - Cross measurement: agents that do not advertise unassociated measurements are skipped; with no candidate left the log says that only the current AP is measured and alternative APs need 802.11k. Nothing is estimated in place of a measurement.
 - The r8 steering guard is unchanged: no automatic steering without a trusted measurement of the target AP.
 
@@ -249,3 +249,17 @@ Hardware feedback on r8: failed measurements no longer overwrote valid PHY value
 - The raw hardware captures were not available when r9 was written: the test vectors reproduce the reported tokens and RCPI values in the documented hostapd format. Whether a hostapd version puts the dialog token or the measurement token into the `BEACON-RESP-RX` token field is not determined from the source available here; token matching therefore accepts the token hostapd handed out and, for token 0, the unique BSSID/channel match.
 - 6 GHz operating classes are not handled (the package does not support 6 GHz).
 - The optional wide band channel switch subelement of a report is not parsed.
+
+### r10: review of r9 (hardware captures)
+
+Two real captures were added to the tests: AP1 (`BEACON-RESP-RX` token 12, class 128, channel 100, RCPI 207) and AP2 (token 0, class 128, channel 122, RCPI 198, requested primary channel 116).
+
+| # | Finding | Change |
+|---|---------|--------|
+| 1 | `beacon_pending.h` compared the reported channel with the requested one for equality; AP2 reports the center channel of its 80 MHz block. | `report_channel_matches()`: primary channel, or the center of the block of the width given by the report's own operating class (40/80/160 MHz; 2.4 GHz 40 MHz); other channels do not match. |
+| 2 | A beacon measurement is stored in `m_beacon_measurements` (downlink RCPI) and the r8 guard only read `get_cross_rx_rssi()` (uplink), so a successful 802.11k measurement of the target could never allow a steer in a wired topology. | The target counts as trusted with a valid fresh uplink RSSI **or** a valid fresh beacon RCPI (`get_trusted_beacon_rcpi()`); each keeps its own store, validity (RSSI -120..-1 dBm, RCPI 0..220) and age (300 s); no conversion between them. The current AP still needs its own trusted uplink value. |
+| 3 | A late or repeated answer of an earlier request carries token 0 like the genuine answer of a later request for the same BSS and channel. | The table remembers requests that ended (answered, expired, not acknowledged) for 10 s; a token-0 report for a BSS and channel that ended in that window is rejected. Non-zero tokens are unaffected. |
+| 4 | hostapd `FAIL` was treated as a certain incapability. | Never; the capability stays unconfirmed, and the request is simply not repeated within the task. |
+| 5 | The request fields were formatted with `htobe16()`, correct only on little-endian hosts. | `build_beacon_request_body()` writes little-endian octets on any host and is covered by a test. |
+
+Open: the requested BSSID and channel of the two captured requests are not part of the captured lines; the tests assume the request named the BSSID and (for AP2) the primary channel 116 that the report and the hardware notes show.
