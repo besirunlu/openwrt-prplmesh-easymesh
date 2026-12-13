@@ -36,11 +36,17 @@ for dir in "$agent" "$full"; do
     # The bridge and the wired backhaul port are independent; the port must not be the bridge.
     grep -q "option bridge_iface 'br-lan'" "$config"
     grep -q "option backhaul_wire_iface 'wan'" "$config"
-    grep -qxF 'PKG_RELEASE:=3' "$dir/Makefile"
+    grep -qxF 'PKG_RELEASE:=4' "$dir/Makefile"
     # shellcheck disable=SC2016
     grep -qF '/brif/$wire' "$dir/files/prplmesh.init"
     [[ -f "$dir/patches/140-separate-bridge-and-wired-backhaul.patch" ]]
     [[ -f "$dir/patches/150-quiet-non-multiap-bss-log.patch" ]]
+    [[ -f "$dir/patches/160-wsc-interop-options.patch" ]]
+    # Experimental interop switches default to the unmodified upstream behaviour.
+    grep -q "option wsc_uuid_e_mode 'ff'" "$config"
+    grep -q "option wsc_serial_mode 'legacy'" "$config"
+    grep -q "option multi_ap_profile '2'" "$config"
+    grep -q "option wsc_diagnostics '0'" "$config"
 
     # Interface names must come from UCI, not be hard-coded in the init script.
     grep -qF 'prplmesh.config.mandatory_interfaces' "$dir/files/prplmesh.init"
@@ -68,7 +74,7 @@ fi
 cmp "$agent/patches/130-stock-hostapd-reload-config.patch" \
     "$full/patches/130-stock-hostapd-reload-config.patch"
 
-for p in 140-separate-bridge-and-wired-backhaul 150-quiet-non-multiap-bss-log; do
+for p in 140-separate-bridge-and-wired-backhaul 150-quiet-non-multiap-bss-log 160-wsc-interop-options; do
     cmp "$agent/patches/$p.patch" "$full/patches/$p.patch"
 done
 

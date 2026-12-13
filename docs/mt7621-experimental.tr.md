@@ -13,8 +13,8 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r3.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
-| `prplmesh-mt7621-full-6.0.1-r3.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r4.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r4.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
 Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
@@ -67,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r3.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r4.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r4.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r4.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
@@ -112,6 +112,23 @@ Zyxel Multy M1 için `wan`). r2'de ikisi karışmıştı ve fronthaul süreçler
 ~24 sn'de bir yeniden başlıyordu. r3'te init betiği, port boşsa, köprüyle aynıysa
 veya `/sys/class/net/<köprü>/brif/` içinde yoksa başlamayı reddeder (`logread`,
 etiket `prplmesh`). r2 için yazılmış yapılandırmalar güncellenmelidir.
+
+## Birlikte çalışabilirlik deneyleri (r4)
+
+r3 donanım testinde backhaul çalışıyor ve 1905.1 topolojisi kararlı, ancak
+controller WSC M1 mesajlarına M2 ile yanıt vermiyor. Nedeni yeniden derleme
+olmadan ayırmak için `/etc/config/prplmesh` içinde birbirinden bağımsız
+seçenekler eklendi. **Tüm varsayılanlar upstream davranışını korur.** Her
+seferinde tek seçeneği değiştirip `/etc/init.d/prplmesh restart` çalıştırın.
+
+- `wsc_uuid_e_mode`: `ff` (varsayılan) veya `derived` (AL MAC'ten türetilen kararlı UUID, RFC 4122 sürüm 5).
+- `wsc_serial_mode`: `legacy` (varsayılan) veya `stable` (donanım seri numarası, yoksa `prplmesh-<AL MAC>`).
+- `multi_ap_profile`: `2` (varsayılan), `1` (Profile 1 uyumluluk testi) veya `3`.
+- `wsc_diagnostics`: `1` ise `[interop]` günlükleri (controller kimliği, profil, M1/M2); gizli anahtarlar yazılmaz.
+
+M1 MAC özniteliği AL MAC olarak kalır. Controller hedefi, yanıtın Ethernet kaynak
+adresidir ve değiştirilmez. Başarılı onboarding yalnızca M2 alınıp işlendiğinde
+raporlanır.
 
 ## Çalıştırma ve Controller rolü
 

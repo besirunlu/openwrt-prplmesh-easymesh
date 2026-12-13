@@ -230,7 +230,7 @@ run_compile() {
 
     artifacts=()
     for pkg in "${packages[@]}"; do
-        mapfile -t found < <(find bin/packages -type f -name "${pkg}-6.0.1-r3.apk" -print | sort)
+        mapfile -t found < <(find bin/packages -type f -name "${pkg}-6.0.1-r4.apk" -print | sort)
         [[ ${#found[@]} -eq 1 ]] || {
             echo "Expected one APK for $pkg, got ${#found[@]}" >&2
             exit 1

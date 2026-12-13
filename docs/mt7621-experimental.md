@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r3.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r3.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r4.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r4.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r3.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r4.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r4.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r4.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -129,6 +129,42 @@ updated: set `bridge_iface` to the bridge and `backhaul_wire_iface` to a real
 member port (check with `ls /sys/class/net/br-lan/brif/`). Upstream behaviour
 is unchanged when `bridge_iface` is not set: the bridge from the agent
 configuration file is used.
+
+## Interoperability experiments (r4)
+
+The first r3 hardware test reached an operational backhaul and a stable 1905.1
+topology, but the controller never answered the WSC M1 messages (no M2). To
+isolate the cause without rebuilding, the following UCI options in
+`/etc/config/prplmesh` are independent of each other. **Every default keeps the
+unmodified upstream behaviour.** Change one option at a time, then
+`/etc/init.d/prplmesh restart`.
+
+| Option | Values (default first) | Effect |
+|---|---|---|
+| `wsc_uuid_e_mode` | `ff`, `derived` | UUID-E in WSC M1. `ff` is upstream (all 0xFF). `derived` is an RFC 4122 version 5 UUID: SHA-1 over a fixed namespace and the AL MAC (the construction hostapd uses for WPS). Stable across reboots; identical for both radios. |
+| `wsc_serial_mode` | `legacy`, `stable` | Serial number in WSC M1 and the Device Inventory TLV. `legacy` is the previous behaviour. `stable` uses the hardware serial number from the device tree when present, otherwise the documented synthetic identifier `prplmesh-<AL MAC as 12 lower-case hex digits>`. |
+| `multi_ap_profile` | `2`, `1`, `3` | Profile the agent presents. With `1` the agent omits the Profile TLV in AP-Autoconfiguration Search and Topology Response and caps the controller profile at 1, so no Profile 2 TLVs (Profile-2 AP Capability, AP Radio Advanced Capabilities) are sent in M1. Advertised profile and transmitted TLVs stay consistent. |
+| `wsc_diagnostics` | `0`, `1` | Logs `[interop]` lines to `logread`: the AP-Autoconfiguration Response source MAC, its relation to the 1905.1 neighbors learned from Topology Discovery (equal to a neighbor AL MAC, equal to a neighbor transmitting interface MAC, or neither), profiles on both sides, the M1 destination, AL MAC, UUID-E, serial and whether Profile 2 TLVs are included, received WSC messages (source, destination) and M2 timeouts. Nonces, public keys and credentials are never logged. |
+
+Notes:
+
+- The WSC M1 MAC Address attribute stays the AL MAC (EasyMesh specification
+  section 7.1, as read by the maintainers). It is not configurable.
+- The controller destination is the Ethernet source address of the
+  AP-Autoconfiguration Response, as upstream. It is **not** overridden and no
+  controller address is hard-coded. The `[interop]` lines show whether that
+  address equals a neighbor's AL MAC or a neighbor's transmitting interface
+  MAC; they do not assume two different MAC addresses belong to the same device.
+  If the response source matches no neighbor, the controller may be answering
+  from an address that is not its AL MAC, and replies may not return to the
+  agent; this is a hypothesis to confirm from the log and a packet capture.
+- Controller-driven Wi-Fi configuration remains disabled by default
+  (`apply_controller_wifi_config=0`). A missing M2 is reported as a timeout,
+  never as successful onboarding.
+
+Suggested sequence on the device (restart between steps, capture with
+`wsc_diagnostics=1`): baseline; `wsc_uuid_e_mode=derived`; add
+`wsc_serial_mode=stable`; set `multi_ap_profile=1` (alone, from the baseline).
 
 ## Run, and the controller role
 

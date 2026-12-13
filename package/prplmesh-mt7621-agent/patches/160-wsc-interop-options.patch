@@ -1,0 +1,605 @@
+--- a/agent/src/beerocks/slave/interop_options.h
++++ b/agent/src/beerocks/slave/interop_options.h
+@@ -0,0 +1,90 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef _INTEROP_OPTIONS_H_
++#define _INTEROP_OPTIONS_H_
++
++#include "agent_db.h"
++#include "wsc_identity.h"
++
++#include <bpl/bpl_cfg.h>
++#include <bcl/network/network_utils.h>
++#include <easylogging++.h>
++
++#include <string>
++
++namespace beerocks {
++
++/**
++ * Experimental interoperability switches, read once from the platform configuration.
++ * Every option defaults to the unmodified upstream behaviour.
++ *
++ *  wsc_uuid_e_mode  "ff" (default, upstream: all 0xFF) | "derived" (stable UUID from the AL MAC)
++ *  wsc_serial_mode  "legacy" (default) | "stable" (hardware serial, else synthetic from AL MAC)
++ *  wsc_diagnostics  "0" (default) | "1": log discovery/identity/profile/M1/M2 details
++ */
++struct sInteropOptions {
++    bool uuid_e_derived = false;
++    bool serial_stable  = false;
++    bool diagnostics    = false;
++};
++
++inline const sInteropOptions &interop_options()
++{
++    static const sInteropOptions options = [] {
++        sInteropOptions o;
++        std::string v;
++        if (bpl::bpl_cfg_get_interop_option("wsc_uuid_e_mode", v)) {
++            o.uuid_e_derived = (v == "derived");
++        }
++        if (bpl::bpl_cfg_get_interop_option("wsc_serial_mode", v)) {
++            o.serial_stable = (v == "stable");
++        }
++        if (bpl::bpl_cfg_get_interop_option("wsc_diagnostics", v)) {
++            o.diagnostics = (v == "1");
++        }
++        return o;
++    }();
++    return options;
++}
++
++/**
++ * Serial number to report in WSC M1 and the Device Inventory TLV.
++ * "legacy": the platform value. "stable": the hardware serial number when the platform has one,
++ * otherwise "prplmesh-<AL MAC as 12 hex digits>" (documented synthetic identifier).
++ */
++inline std::string resolve_device_serial(const std::string &legacy, const sMacAddr &al_mac)
++{
++    if (!interop_options().serial_stable) {
++        return legacy;
++    }
++    std::string hw;
++    if (bpl::bpl_cfg_get_hardware_serial_number(hw) && !hw.empty()) {
++        return hw;
++    }
++    return wsc_identity::synthetic_serial_from_al_mac(al_mac.oct);
++}
++
++/**
++ * When the agent is configured as a Profile 1 device (multi_ap_profile=1), it must not act on
++ * Profile 2 features even if the controller advertises them: cap the controller profile that
++ * drives the transmitted TLVs at the agent's own profile.
++ */
++inline void cap_controller_profile_to_agent_profile(AgentDB &db)
++{
++    using profile_t = wfa_map::tlvProfile2MultiApProfile::eMultiApProfile;
++    if (db.device_conf.multi_ap_profile == profile_t::MULTIAP_PROFILE_1 &&
++        !db.device_conf.is_multiap_profile_1_as_of_r4 &&
++        db.controller_info.profile_support > profile_t::MULTIAP_PROFILE_1) {
++        LOG(INFO) << "multi_ap_profile=1: capping controller profile "
++                  << db.controller_info.profile_support << " to MULTIAP_PROFILE_1";
++        db.controller_info.profile_support = profile_t::MULTIAP_PROFILE_1;
++    }
++}
++
++} // namespace beerocks
++
++#endif // _INTEROP_OPTIONS_H_
+--- a/agent/src/beerocks/slave/tasks/ap_autoconfiguration_task.cpp
++++ b/agent/src/beerocks/slave/tasks/ap_autoconfiguration_task.cpp
+@@ -12,6 +12,8 @@
+ #include "traffic_separation_task.h"
+ 
+ #include "../agent_db.h"
++#include "../interop_options.h"
++#include "../wsc_identity.h"
+ #include "../son_slave_thread.h"
+ #include "../tlvf_utils.h"
+ #include "multi_vendor.h"
+@@ -376,6 +378,12 @@
+         }
+         case eState::WAIT_AP_AUTOCONFIGURATION_WSC_M2: {
+             if (std::chrono::steady_clock::now() > conf_params.timeout) {
++                if (interop_options().diagnostics) {
++                    LOG(INFO) << "[interop] no WSC M2 received for " << radio_iface << " within "
++                              << beerocks::ieee1905_1_consts::AUTOCONFIG_M2_TIMEOUT_SECONDS
++                              << "s from controller " << AgentDB::get()->controller_info.bridge_mac
++                              << ", resending M1";
++                }
+                 FSM_MOVE_STATE(radio_iface, eState::SEND_AP_AUTOCONFIGURATION_WSC_M1);
+             }
+             break;
+@@ -511,6 +519,11 @@
+         return true;
+     }
+     case ieee1905_1::eMessageType::AP_AUTOCONFIGURATION_WSC_MESSAGE: {
++        if (interop_options().diagnostics) {
++            LOG(INFO) << "[interop] received AP_AUTOCONFIGURATION_WSC_MESSAGE src=" << src_mac
++                      << " dst=" << dst_mac << " (selected controller="
++                      << AgentDB::get()->controller_info.bridge_mac << ")";
++        }
+         handle_ap_autoconfiguration_wsc(cmdu_rx);
+         return true;
+     }
+@@ -943,6 +956,29 @@
+         return false;
+     }
+ 
++    if (interop_options().diagnostics) {
++        bpl::sBoardInfo diag_board;
++        bpl::get_board_info(diag_board);
++        // No nonces, keys or credentials are logged here.
++        LOG(INFO) << "[interop] WSC M1 for " << radio_iface << ": dst(controller)="
++                  << db->controller_info.bridge_mac << " al_mac(M1 MAC attr)=" << db->bridge.mac
++                  << " radio_uid=" << radio->front.iface_mac << " uuid_e_mode="
++                  << (interop_options().uuid_e_derived ? "derived" : "ff") << " uuid_e="
++                  << (interop_options().uuid_e_derived
++                          ? wsc_identity::uuid_to_string(
++                                wsc_identity::uuid_from_mac(db->bridge.mac.oct))
++                          : std::string("ffffffff-ffff-ffff-ffff-ffffffffffff"))
++                  << " serial=" << resolve_device_serial(diag_board.serial_number, db->bridge.mac)
++                  << " serial_mode=" << (interop_options().serial_stable ? "stable" : "legacy")
++                  << " agent_profile=" << db->device_conf.multi_ap_profile
++                  << " controller_profile=" << db->controller_info.profile_support
++                  << " profile2_tlvs="
++                  << (db->controller_info.profile_support >=
++                              wfa_map::tlvProfile2MultiApProfile::eMultiApProfile::MULTIAP_PROFILE_2
++                          ? "yes"
++                          : "no");
++    }
++
+     // If the Multi-AP Agent onboards to a Multi-AP Controller that implements Profile-1, the
+     // Multi-AP Agent shall set the Byte Counter Units field to 0x00 (bytes) and report the
+     // values of the BytesSent and BytesReceived fields in the Associated STA Traffic Stats TLV
+@@ -1163,6 +1199,15 @@
+     cfg.msg_type = WSC::eWscMessageType::WSC_MSG_TYPE_M1;
+     cfg.mac      = db->bridge.mac;
+ 
++    // Optional: stable, device-specific UUID-E derived from the AL MAC (same for every radio).
++    // Default (upstream): all 0xFF.
++    cfg.use_uuid_e = false;
++    if (interop_options().uuid_e_derived) {
++        const auto uuid_e = wsc_identity::uuid_from_mac(db->bridge.mac.oct);
++        std::copy(uuid_e.begin(), uuid_e.end(), cfg.uuid_e);
++        cfg.use_uuid_e = true;
++    }
++
+     radio_conf_params.dh = std::make_unique<mapf::encryption::diffie_hellman>();
+ 
+     std::copy(radio_conf_params.dh->nonce(),
+@@ -1181,7 +1226,7 @@
+ 
+     cfg.manufacturer        = board_info.manufacturer;
+     cfg.model_name          = board_info.manufacturer_model;
+-    cfg.serial_number       = board_info.serial_number;
++    cfg.serial_number = resolve_device_serial(board_info.serial_number, db->bridge.mac);
+     cfg.model_number        = board_info.model_number;
+     cfg.primary_dev_type_id = WSC::WSC_DEV_NETWORK_INFRA_AP;
+     cfg.device_name         = "prplmesh-agent";
+@@ -1221,6 +1266,49 @@
+     return true;
+ }
+ 
++/**
++ * Diagnostics only. The controller destination is the Ethernet source address of the
++ * AP-Autoconfiguration Response. Relate it to the 1905.1 neighbours learned from Topology
++ * Discovery (AL MAC and transmitting interface MAC) without assuming they are the same device.
++ */
++void ApAutoConfigurationTask::log_controller_identity_diagnostics(const sMacAddr &src_mac,
++                                                                  bool profile_tlv_present)
++{
++    auto db = AgentDB::get();
++    LOG(INFO) << "[interop] AP-Autoconfiguration Response from src=" << src_mac
++              << " profile_tlv=" << (profile_tlv_present ? "present" : "absent")
++              << " controller_profile=" << db->controller_info.profile_support
++              << " agent_profile=" << db->device_conf.multi_ap_profile
++              << " local_ifaces_with_1905_neighbors=" << db->neighbor_devices.size();
++    bool found = false;
++    for (const auto &iface_entry : db->neighbor_devices) {
++        for (const auto &neighbor : iface_entry.second) {
++            const auto &al_mac = neighbor.first;
++            const auto &tx_mac = neighbor.second.transmitting_iface_mac;
++            if (al_mac == src_mac) {
++                LOG(INFO) << "[interop] src " << src_mac << " equals the AL MAC of a 1905.1 "
++                          << "neighbor (tx iface mac " << tx_mac << ")";
++                found = true;
++            } else if (tx_mac == src_mac) {
++                LOG(INFO) << "[interop] src " << src_mac
++                          << " equals the transmitting interface MAC of the 1905.1 neighbor with "
++                          << "AL MAC " << al_mac;
++                found = true;
++            }
++        }
++    }
++    if (!found) {
++        LOG(INFO) << "[interop] src " << src_mac << " matches no 1905.1 neighbor AL MAC or "
++                  << "transmitting interface MAC seen in Topology Discovery";
++        for (const auto &iface_entry : db->neighbor_devices) {
++            for (const auto &neighbor : iface_entry.second) {
++                LOG(INFO) << "[interop] known neighbor AL MAC " << neighbor.first
++                          << " tx iface mac " << neighbor.second.transmitting_iface_mac;
++            }
++        }
++    }
++}
++
+ void ApAutoConfigurationTask::handle_ap_autoconfiguration_response(
+     ieee1905_1::CmduMessageRx &cmdu_rx, const sMacAddr &src_mac)
+ {
+@@ -1320,6 +1408,7 @@
+             db->controller_info.profile_support =
+                 wfa_map::tlvProfile2MultiApProfile::eMultiApProfile::MULTIAP_PROFILE_1_AS_OF_R4;
+         }
++        cap_controller_profile_to_agent_profile(*db);
+     }
+ 
+     auto controller_capability_tlv = cmdu_rx.getClass<wfa_map::tlvControllerCapability>();
+@@ -1371,6 +1460,9 @@
+     }
+ 
+     // Mark discovery status completed on band mentioned on the response and fill AgentDB fields.
++    if (interop_options().diagnostics) {
++        log_controller_identity_diagnostics(src_mac, tlvProfile2MultiApProfile != nullptr);
++    }
+     db->controller_info.prplmesh_controller = prplmesh_controller;
+     db->controller_info.bridge_mac          = src_mac;
+     m_discovery_status[freq_type].completed = true;
+--- a/agent/src/beerocks/slave/tasks/ap_autoconfiguration_task.h
++++ b/agent/src/beerocks/slave/tasks/ap_autoconfiguration_task.h
+@@ -164,6 +164,7 @@
+     * @param[in] cmdu_rx Received CMDU.
+     * @param[in] src_mac MAC address of the message sender.
+     */
++    void log_controller_identity_diagnostics(const sMacAddr &src_mac, bool profile_tlv_present);
+     void handle_ap_autoconfiguration_response(ieee1905_1::CmduMessageRx &cmdu_rx,
+                                               const sMacAddr &src_mac);
+ 
+--- a/agent/src/beerocks/slave/tasks/capability_reporting_task.cpp
++++ b/agent/src/beerocks/slave/tasks/capability_reporting_task.cpp
+@@ -29,6 +29,7 @@
+  */
+ 
+ #include "capability_reporting_task.h"
++#include "../interop_options.h"
+ #include "../son_slave_thread.h"
+ #include "../tlvf_utils.h"
+ #include "multi_vendor.h"
+@@ -1114,7 +1115,8 @@
+     }
+     auto db = AgentDB::get();
+ 
+-    device_inventory_tlv->set_serial_number(db->device_conf.device_serial_number);
++    device_inventory_tlv->set_serial_number(
++        resolve_device_serial(db->device_conf.device_serial_number, db->bridge.mac));
+     device_inventory_tlv->set_software_version(db->device_conf.software_version);
+     device_inventory_tlv->set_execution_environment(db->device_conf.operating_system);
+ 
+--- a/agent/src/beerocks/slave/tasks/topology_task.cpp
++++ b/agent/src/beerocks/slave/tasks/topology_task.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "topology_task.h"
++#include "../interop_options.h"
+ #include "../agent_db.h"
+ #include "../backhaul_manager/backhaul_manager.h"
+ #include "../helpers/media_type.h"
+@@ -338,6 +339,7 @@
+                 db->controller_info.profile_support =
+                     wfa_map::tlvProfile2MultiApProfile::eMultiApProfile::MULTIAP_PROFILE_1_AS_OF_R4;
+             }
++            cap_controller_profile_to_agent_profile(*db);
+         }
+         auto tlvProfile2MultiApProfile = m_cmdu_tx.addClass<wfa_map::tlvProfile2MultiApProfile>();
+         if (!tlvProfile2MultiApProfile) {
+--- a/agent/src/beerocks/slave/wsc_identity.h
++++ b/agent/src/beerocks/slave/wsc_identity.h
+@@ -0,0 +1,173 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef _WSC_IDENTITY_H_
++#define _WSC_IDENTITY_H_
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <string>
++
++/**
++ * Helpers that derive stable device identities for the WSC M1 message from the 1905.1 AL MAC.
++ * Header-only and free of platform dependencies so that they can be unit-tested on the host.
++ */
++namespace beerocks {
++namespace wsc_identity {
++
++/** Minimal SHA-1 (FIPS 180-4), only used to derive a name-based UUID (RFC 4122 version 5). */
++class Sha1 {
++public:
++    Sha1() { reset(); }
++
++    void update(const uint8_t *data, size_t len)
++    {
++        for (size_t i = 0; i < len; ++i) {
++            m_block[m_block_len++] = data[i];
++            if (m_block_len == 64) {
++                process();
++                m_block_len = 0;
++            }
++        }
++        m_total_bits += uint64_t(len) * 8;
++    }
++
++    std::array<uint8_t, 20> finish()
++    {
++        const uint64_t total_bits = m_total_bits;
++        const uint8_t pad80       = 0x80;
++        update(&pad80, 1);
++        const uint8_t zero = 0;
++        while (m_block_len != 56) {
++            update(&zero, 1);
++        }
++        uint8_t len_be[8];
++        for (int i = 0; i < 8; ++i) {
++            len_be[i] = uint8_t(total_bits >> (56 - 8 * i));
++        }
++        update(len_be, 8);
++        std::array<uint8_t, 20> out{};
++        for (int i = 0; i < 5; ++i) {
++            out[4 * i]     = uint8_t(m_h[i] >> 24);
++            out[4 * i + 1] = uint8_t(m_h[i] >> 16);
++            out[4 * i + 2] = uint8_t(m_h[i] >> 8);
++            out[4 * i + 3] = uint8_t(m_h[i]);
++        }
++        return out;
++    }
++
++private:
++    static uint32_t rol(uint32_t v, int n) { return (v << n) | (v >> (32 - n)); }
++
++    void reset()
++    {
++        m_h[0]       = 0x67452301;
++        m_h[1]       = 0xEFCDAB89;
++        m_h[2]       = 0x98BADCFE;
++        m_h[3]       = 0x10325476;
++        m_h[4]       = 0xC3D2E1F0;
++        m_block_len  = 0;
++        m_total_bits = 0;
++    }
++
++    void process()
++    {
++        uint32_t w[80];
++        for (int i = 0; i < 16; ++i) {
++            w[i] = (uint32_t(m_block[4 * i]) << 24) | (uint32_t(m_block[4 * i + 1]) << 16) |
++                   (uint32_t(m_block[4 * i + 2]) << 8) | uint32_t(m_block[4 * i + 3]);
++        }
++        for (int i = 16; i < 80; ++i) {
++            w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
++        }
++        uint32_t a = m_h[0], b = m_h[1], c = m_h[2], d = m_h[3], e = m_h[4];
++        for (int i = 0; i < 80; ++i) {
++            uint32_t f, k;
++            if (i < 20) {
++                f = (b & c) | (~b & d);
++                k = 0x5A827999;
++            } else if (i < 40) {
++                f = b ^ c ^ d;
++                k = 0x6ED9EBA1;
++            } else if (i < 60) {
++                f = (b & c) | (b & d) | (c & d);
++                k = 0x8F1BBCDC;
++            } else {
++                f = b ^ c ^ d;
++                k = 0xCA62C1D6;
++            }
++            uint32_t t = rol(a, 5) + f + e + k + w[i];
++            e          = d;
++            d          = c;
++            c          = rol(b, 30);
++            b          = a;
++            a          = t;
++        }
++        m_h[0] += a;
++        m_h[1] += b;
++        m_h[2] += c;
++        m_h[3] += d;
++        m_h[4] += e;
++    }
++
++    uint32_t m_h[5];
++    uint8_t m_block[64];
++    size_t m_block_len;
++    uint64_t m_total_bits;
++};
++
++/**
++ * Derive a stable UUID (RFC 4122 version 5, name-based, SHA-1) from a 6-byte MAC address.
++ *
++ * This is the same construction the WPS reference implementation in hostapd uses for UUID-E
++ * (uuid_gen_mac_addr): SHA-1 over a fixed namespace UUID followed by the MAC address, with the
++ * version and variant bits set. The same MAC always yields the same UUID, across radios and
++ * reboots.
++ */
++inline std::array<uint8_t, 16> uuid_from_mac(const uint8_t mac[6])
++{
++    static const uint8_t nsid[16] = {0x52, 0x64, 0x80, 0xf8, 0xc9, 0x9b, 0x4b, 0xe5,
++                                     0xa6, 0x55, 0x58, 0xed, 0x5f, 0x5d, 0x60, 0x84};
++    Sha1 sha;
++    sha.update(nsid, sizeof(nsid));
++    sha.update(mac, 6);
++    const auto digest = sha.finish();
++    std::array<uint8_t, 16> uuid{};
++    std::memcpy(uuid.data(), digest.data(), 16);
++    uuid[6] = uint8_t((uuid[6] & 0x0f) | 0x50); // version 5
++    uuid[8] = uint8_t((uuid[8] & 0x3f) | 0x80); // RFC 4122 variant
++    return uuid;
++}
++
++/**
++ * Synthetic serial number used when the platform exposes no hardware serial number:
++ * "prplmesh-" followed by the AL MAC as 12 lower-case hex digits.
++ */
++inline std::string synthetic_serial_from_al_mac(const uint8_t mac[6])
++{
++    char buf[32];
++    std::snprintf(buf, sizeof(buf), "prplmesh-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2],
++                  mac[3], mac[4], mac[5]);
++    return buf;
++}
++
++inline std::string uuid_to_string(const std::array<uint8_t, 16> &u)
++{
++    char buf[40];
++    std::snprintf(buf, sizeof(buf),
++                  "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", u[0],
++                  u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13],
++                  u[14], u[15]);
++    return buf;
++}
++
++} // namespace wsc_identity
++} // namespace beerocks
++
++#endif // _WSC_IDENTITY_H_
+--- a/framework/platform/bpl/cfg/dm/bpl_cfg.cpp
++++ b/framework/platform/bpl/cfg/dm/bpl_cfg.cpp
+@@ -149,6 +149,18 @@
+     return false;
+ }
+ 
++bool bpl_cfg_get_interop_option(const std::string &, std::string &value)
++{
++    value.clear();
++    return false;
++}
++
++bool bpl_cfg_get_hardware_serial_number(std::string &serial_number)
++{
++    serial_number.clear();
++    return false;
++}
++
+ bool bpl_cfg_get_agent_multi_ap_profile(uint32_t &profile)
+ {
+     return read_agent_config_param("MultiAPProfile", profile);
+--- a/framework/platform/bpl/cfg/linux/bpl_cfg.cpp
++++ b/framework/platform/bpl/cfg/linux/bpl_cfg.cpp
+@@ -725,6 +725,18 @@
+     return false;
+ }
+ 
++bool bpl_cfg_get_interop_option(const std::string &, std::string &value)
++{
++    value.clear();
++    return false;
++}
++
++bool bpl_cfg_get_hardware_serial_number(std::string &serial_number)
++{
++    serial_number.clear();
++    return false;
++}
++
+ bool bpl_cfg_get_agent_multi_ap_profile(uint32_t &profile)
+ {
+     profile = DEFAULT_MULTI_AP_PROFILE;
+--- a/framework/platform/bpl/cfg/uci/bpl_cfg.cpp
++++ b/framework/platform/bpl/cfg/uci/bpl_cfg.cpp
+@@ -804,9 +804,30 @@
+ bool bpl_cfg_get_agent_multi_ap_profile(uint32_t &profile)
+ {
+     profile = DEFAULT_MULTI_AP_PROFILE;
++
++    // Optional override, e.g. multi_ap_profile=1 to present the agent as a Profile 1 device.
++    std::string value;
++    if (uci_get_option("prplmesh", "prplmesh", "config", "multi_ap_profile", value) &&
++        (value == "1" || value == "2" || value == "3")) {
++        profile = static_cast<uint32_t>(value[0] - '0');
++    }
+     return true;
+ }
+ 
++bool bpl_cfg_get_interop_option(const std::string &name, std::string &value)
++{
++    if (name != "wsc_uuid_e_mode" && name != "wsc_serial_mode" && name != "wsc_diagnostics") {
++        return false;
++    }
++    return uci_get_option("prplmesh", "prplmesh", "config", name.c_str(), value) && !value.empty();
++}
++
++bool bpl_cfg_get_hardware_serial_number(std::string &serial_number)
++{
++    return read_device_info_file("/sys/firmware/devicetree/base/serial-number", serial_number) ||
++           read_device_info_file("/proc/device-tree/serial-number", serial_number);
++}
++
+ bool cfg_get_roaming_hysteresis_percent_bonus(int &roaming_hysteresis_percent_bonus)
+ {
+     int retVal = -1;
+--- a/framework/platform/bpl/include/bpl/bpl_cfg.h
++++ b/framework/platform/bpl/include/bpl/bpl_cfg.h
+@@ -1019,6 +1019,24 @@
+ bool bpl_cfg_get_bridge_iface(std::string &iface);
+ 
+ /**
++ * @brief Reads an experimental interoperability option (wsc_uuid_e_mode, wsc_serial_mode,
++ * wsc_diagnostics). Unknown names are rejected.
++ *
++ * @param [in] name Option name.
++ * @param [out] value Option value, as configured.
++ * @return true if the option is known and configured, otherwise false.
++ */
++bool bpl_cfg_get_interop_option(const std::string &name, std::string &value);
++
++/**
++ * @brief Reads the hardware serial number of the device (no synthetic or board-name fallback).
++ *
++ * @param [out] serial_number The serial number.
++ * @return true if the platform exposes a non-empty hardware serial number, otherwise false.
++ */
++bool bpl_cfg_get_hardware_serial_number(std::string &serial_number);
++
++/**
+  * @brief Returns Multi-AP Profile from Agent DM.
+  *
+  * Values:
+--- a/framework/tlvf/src/include/tlvf/WSC/m1.h
++++ b/framework/tlvf/src/include/tlvf/WSC/m1.h
+@@ -18,6 +18,8 @@
+ public:
+     struct config {
+         eWscMessageType msg_type;
++        // When true uuid_e is transmitted; otherwise UUID-E is all 0xFF (upstream behaviour).
++        bool use_uuid_e = false;
+         uint8_t uuid_e[WSC_UUID_LENGTH];
+         uint8_t uuid_r[WSC_UUID_LENGTH];
+         sMacAddr mac;
+--- a/framework/tlvf/src/src/WSC/m1.cpp
++++ b/framework/tlvf/src/src/WSC/m1.cpp
+@@ -102,7 +102,12 @@
+         TLVF_LOG(ERROR) << "addAttr<cWscAttrUuidE> failed";
+         return false;
+     }
+-    std::memset(uuide_attr->data(), 0xff, uuide_attr->length());
++    if (cfg.use_uuid_e) {
++        std::copy_n(cfg.uuid_e, std::min<size_t>(uuide_attr->length(), WSC_UUID_LENGTH),
++                    uuide_attr->data());
++    } else {
++        std::memset(uuide_attr->data(), 0xff, uuide_attr->length());
++    }
+ 
+     auto mac_attr = addAttr<cWscAttrMac>();
+     if (!mac_attr) {

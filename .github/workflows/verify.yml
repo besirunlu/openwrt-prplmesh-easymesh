@@ -28,6 +28,9 @@ jobs:
       - name: Regression test, patched sources keep bridge and wired port separate
         run: bash tests/test-bridge-wire-separation.sh
 
+      - name: Regression test, WSC interoperability options keep upstream defaults
+        run: bash tests/test-wsc-interop.sh
+
       - name: Check shell scripts
         run: shellcheck scripts/*.sh tests/*.sh
 
