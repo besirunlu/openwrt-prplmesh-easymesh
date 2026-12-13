@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=prplmesh-mt7621-agent
 PKG_VERSION:=6.0.1
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_SOURCE:=prplMesh-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://gitlab.com/prpl-foundation/prplmesh/prplMesh/-/archive/$(PKG_VERSION)/
 PKG_HASH:=68602c7bdf521de1797c0e58e66bb45cf105726dfd5a75d8429038012e19a702
@@ -112,7 +112,9 @@ CMAKE_OPTIONS += \
 	-DPLATFORM_INCLUDE_DIR=$(STAGING_DIR)/usr/include \
 	-DPython3_EXECUTABLE=$(PRPLMESH_HOST_PYTHON) \
 	-DHOSTAPD_INCLUDE_DIR=$(HOSTAPD_BUILD_DIR) \
-	-DCMAKE_CXX_FLAGS="-Wno-error=deprecated-declarations -DPRPLMESH_STOCK_OPENWRT_UCI"
+	-DCMAKE_CXX_FLAGS="-Wno-error=deprecated-declarations -DPRPLMESH_STOCK_OPENWRT_UCI -ffunction-sections -fdata-sections" \
+	-DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections -Wl,--as-needed" \
+	-DCMAKE_EXE_LINKER_FLAGS="-Wl,--gc-sections -Wl,--as-needed"
 
 define Build/Prepare
 	$(call Build/Prepare/Default)
@@ -132,6 +134,9 @@ define Build/Prepare
 	test -f "$(HOSTAPD_BUILD_DIR)/COPYING"
 	$(INSTALL_DATA) "$(HOSTAPD_BUILD_DIR)/COPYING" "$(PKG_BUILD_DIR)/LICENSES/hostapd-COPYING"
 	test -f "$(PKG_BUILD_DIR)/LICENSES/hostapd-COPYING"
+	# Size-optimise this storage-constrained variant: upstream forces -O2 for Release builds.
+	$(SED) 's/-g1 -O2 -Wformat/-g1 -Os -Wformat/' "$(PKG_BUILD_DIR)/CMakeLists.txt"
+	grep -qF -- '-g1 -Os -Wformat' "$(PKG_BUILD_DIR)/CMakeLists.txt"
 endef
 
 define Build/Clean
