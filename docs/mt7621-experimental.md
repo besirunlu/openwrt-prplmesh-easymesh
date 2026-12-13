@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r5.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r5.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r6.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r6.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r5.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r5.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r6.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r6.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r5.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r6.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -265,9 +265,15 @@ it does not write firmware).
     capability report falls back to the BSSes actually present. It only limits
     creating *additional* BSSes from controller data (disabled by default).
   - `Monitor: Couldn't get NL socket`: the nl80211 HAL has no event socket;
-    the monitor continues without it.
+    the monitor continues without it (a debug message since r6).
   - `Multi AP configuration value is unrecognized 0`: a plain BSS (`multi_ap=0`)
     was logged as an error; r3 treats it as a normal fronthaul BSS (debug log).
+- **Client discovery and metrics (r6, not validated on hardware):** the agent now
+  enumerates already associated stations through the hostapd control interface
+  and reports live associations with the BSSID of the BSS. Unassociated-client
+  measurements are not implemented and are no longer advertised. See
+  [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md) for the gap
+  matrix and the open risks.
 - **Dependency APKs** (the `reference-dependencies-*` artifact) are for
   reference only; do not install them over system libraries.
 
@@ -286,3 +292,9 @@ it does not write firmware).
    `top` (agent-only vs. full).
 7. After a reboot, confirm the service starts only when `enabled=1`.
 8. Exercise the removal and rollback procedure.
+9. (r6) Client discovery: with clients connected before starting the agent,
+   confirm the controller topology shows them (`tlvAssociatedClients`), that the
+   agent log has `Existing client ... found` once per client, and that a client
+   joining or leaving later appears and disappears. Compare per-client RSSI and
+   bitrate with `iw dev <if> station dump`. Confirm AP Metrics channel
+   utilization is no longer always zero.

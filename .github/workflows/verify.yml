@@ -31,6 +31,9 @@ jobs:
       - name: Regression test, WSC interoperability options keep upstream defaults
         run: bash tests/test-wsc-interop.sh
 
+      - name: Regression test, nl80211 client discovery and metrics
+        run: bash tests/test-nl80211-clients.sh
+
       - name: Check shell scripts
         run: shellcheck scripts/*.sh tests/*.sh
 

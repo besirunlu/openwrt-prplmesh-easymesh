@@ -1,0 +1,600 @@
+--- a/common/beerocks/bwl/nl80211/base_wlan_hal_nl80211.h
++++ b/common/beerocks/bwl/nl80211/base_wlan_hal_nl80211.h
+@@ -16,10 +16,14 @@
+ #include <bcl/beerocks_state_machine.h>
+ 
+ #include <chrono>
++#include <functional>
+ #include <list>
+ #include <memory>
++#include <set>
++#include <string>
+ #include <thread>
+ #include <unordered_map>
++#include <vector>
+ 
+ // Forward declaration
+ struct nl_sock;
+@@ -100,6 +104,35 @@
+     bool wpa_ctrl_send_msg(const std::string &cmd, char **reply, const std::string &ifname = {});
+     bool wpa_ctrl_send_msg(const std::string &cmd, const std::string &ifname = {});
+ 
++    /**
++     * @brief Send a command to the hostapd control interface of @a ifname and return the
++     * textual reply (without relying on the caller providing a buffer).
++     *
++     * @return false if the command could not be sent or hostapd answered FAIL/UNKNOWN.
++     */
++    bool wpa_ctrl_request_text(const std::string &cmd, const std::string &ifname,
++                               std::string &reply);
++
++    /**
++     * @brief Restart the enumeration of the stations that are already associated.
++     */
++    void reset_connected_clients_enumeration();
++
++    /**
++     * @brief Enumerate the stations already associated to the BSSes of this radio using the
++     * stock hostapd control interface commands STA-FIRST / STA-NEXT.
++     *
++     * The enumeration is resumable: when @a deadline is reached it returns with
++     * @a finished set to false and continues from the same place on the next call.
++     * @a on_client is called once per associated station (stations that only authenticated
++     * are skipped).
++     *
++     * @return false only on an unrecoverable internal error.
++     */
++    bool enumerate_connected_clients(
++        bool &finished, std::chrono::steady_clock::time_point deadline,
++        const std::function<void(int vap_id, const std::string &mac)> &on_client);
++
+     virtual void send_ctrl_iface_cmd(std::string cmd); // HACK for development, to be removed
+ 
+     // Send NL80211 message to vap interface
+@@ -127,6 +160,14 @@
+ private:
+     bool fsm_setup();
+ 
++    // State of the (resumable) existing clients enumeration
++    bool m_enum_started = false;
++    std::vector<int> m_enum_vaps;
++    size_t m_enum_vap_idx = 0;
++    std::string m_enum_prev_mac;
++    int m_enum_restarts = 0;
++    std::set<std::string> m_enum_seen;
++
+     // FSM State and Timeout
+     nl80211_fsm_state m_last_attach_state = nl80211_fsm_state::Detach;
+     std::chrono::steady_clock::time_point m_state_timeout;
+--- a/common/beerocks/bwl/nl80211/base_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/base_wlan_hal_nl80211.cpp
+@@ -14,6 +14,7 @@
+ #include <bcl/network/file_descriptor.h>
+ #include <bcl/network/network_utils.h>
+ #include <bcl/son/son_wireless_utils.h>
++#include "hostapd_sta_reply.h"
+ #include <bwl/key_value_parser.h>
+ #include <bwl/nl80211_client_factory.h>
+ 
+@@ -572,6 +573,105 @@
+     return true;
+ }
+ 
++bool base_wlan_hal_nl80211::wpa_ctrl_request_text(const std::string &cmd,
++                                                  const std::string &ifname, std::string &reply)
++{
++    reply.clear();
++    if (!wpa_ctrl_send_msg(cmd, ifname)) {
++        return false;
++    }
++    // The buffer is NUL-terminated by wpa_ctrl_socket_cmd::request()
++    reply = m_wpa_ctrl_buffer.get();
++    return true;
++}
++
++void base_wlan_hal_nl80211::reset_connected_clients_enumeration()
++{
++    m_enum_started = false;
++    m_enum_vaps.clear();
++    m_enum_vap_idx = 0;
++    m_enum_prev_mac.clear();
++    m_enum_restarts = 0;
++    m_enum_seen.clear();
++}
++
++bool base_wlan_hal_nl80211::enumerate_connected_clients(
++    bool &finished, std::chrono::steady_clock::time_point deadline,
++    const std::function<void(int vap_id, const std::string &mac)> &on_client)
++{
++    // A station that disappears between STA-FIRST/STA-NEXT makes hostapd answer FAIL; restart
++    // the BSS a limited number of times so a busy BSS cannot make the enumeration loop forever.
++    constexpr int max_restarts_per_enumeration = 3;
++
++    finished = false;
++
++    if (!m_enum_started) {
++        m_enum_vaps.clear();
++        for (const auto &vap : m_radio_info.available_vaps) {
++            if (!vap.second.bss.empty()) {
++                m_enum_vaps.push_back(vap.first);
++            }
++        }
++        m_enum_vap_idx = 0;
++        m_enum_prev_mac.clear();
++        m_enum_restarts = 0;
++        m_enum_seen.clear();
++        m_enum_started = true;
++    }
++
++    while (m_enum_vap_idx < m_enum_vaps.size()) {
++        if (std::chrono::steady_clock::now() >= deadline) {
++            // Continue from the same place on the next call
++            return true;
++        }
++
++        const int vap_id = m_enum_vaps[m_enum_vap_idx];
++        auto vap_it      = m_radio_info.available_vaps.find(vap_id);
++        if (vap_it == m_radio_info.available_vaps.end() || vap_it->second.bss.empty()) {
++            ++m_enum_vap_idx;
++            m_enum_prev_mac.clear();
++            continue;
++        }
++        const std::string &bss = vap_it->second.bss;
++
++        const std::string cmd =
++            m_enum_prev_mac.empty() ? "STA-FIRST" : "STA-NEXT " + m_enum_prev_mac;
++        std::string reply;
++        if (!wpa_ctrl_request_text(cmd, bss, reply)) {
++            if (!m_enum_prev_mac.empty() && m_enum_restarts < max_restarts_per_enumeration) {
++                ++m_enum_restarts;
++                LOG(DEBUG) << "STA enumeration on " << bss << " interrupted, restarting";
++                m_enum_prev_mac.clear();
++            } else {
++                LOG(DEBUG) << "STA enumeration on " << bss << " failed, skipping BSS";
++                ++m_enum_vap_idx;
++                m_enum_prev_mac.clear();
++            }
++            continue;
++        }
++
++        sHostapdStaReply sta;
++        if (!parse_hostapd_sta_reply(reply, sta)) {
++            // Empty reply: end of the station list of this BSS
++            ++m_enum_vap_idx;
++            m_enum_prev_mac.clear();
++            continue;
++        }
++
++        m_enum_prev_mac = sta.mac;
++        if (!sta.associated()) {
++            continue;
++        }
++        if (m_enum_seen.insert(std::to_string(vap_id) + "/" + sta.mac).second && on_client) {
++            on_client(vap_id, sta.mac);
++        }
++    }
++
++    finished = true;
++    reset_connected_clients_enumeration();
++    return true;
++}
++
+ bool base_wlan_hal_nl80211::wpa_ctrl_send_msg(const std::string &cmd, parsed_obj_map_t &reply,
+                                               const std::string &ifname)
+ {
+--- a/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.h
++++ b/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.h
+@@ -140,6 +140,13 @@
+     }
+ 
+ private:
++    /**
++     * @brief Queue a STA_Connected event for a station that was found already associated
++     * by the enumeration of the hostapd stations. No association frame is available for such
++     * a station, so no frame and no capabilities are reported for it.
++     */
++    void push_existing_client_event(int vap_id, const std::string &mac);
++
+     // Unassociated measurement state variables
+     std::chrono::steady_clock::time_point m_unassoc_measure_start;
+     int m_unassoc_measure_window_size = 0;
+--- a/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.cpp
+@@ -1328,18 +1328,47 @@
+ bool ap_wlan_hal_nl80211::generate_connected_clients_events(
+     bool &is_finished_all_clients, std::chrono::steady_clock::time_point max_iteration_timeout)
+ {
+-    LOG(TRACE) << __func__ << " - NOT IMPLEMENTED!";
+-    is_finished_all_clients = true;
+-    return true;
++    return enumerate_connected_clients(
++        is_finished_all_clients, max_iteration_timeout,
++        [this](int vap_id, const std::string &mac) { push_existing_client_event(vap_id, mac); });
+ }
+ 
+ bool ap_wlan_hal_nl80211::pre_generate_connected_clients_events()
+ {
+-
+-    LOG(TRACE) << __func__ << " - NOT IMPLEMENTED!";
++    reset_connected_clients_enumeration();
+     return true;
+ }
+ 
++void ap_wlan_hal_nl80211::push_existing_client_event(int vap_id, const std::string &mac)
++{
++    auto vap_it = m_radio_info.available_vaps.find(vap_id);
++    if (vap_it == m_radio_info.available_vaps.end()) {
++        return;
++    }
++
++    auto msg_buff = ALLOC_SMART_BUFFER(sizeof(sACTION_APMANAGER_CLIENT_ASSOCIATED_NOTIFICATION));
++    auto msg = reinterpret_cast<sACTION_APMANAGER_CLIENT_ASSOCIATED_NOTIFICATION *>(msg_buff.get());
++    LOG_IF(!msg, FATAL) << "Memory allocation failed!";
++    memset(msg_buff.get(), 0, sizeof(sACTION_APMANAGER_CLIENT_ASSOCIATED_NOTIFICATION));
++
++    msg->params.vap_id = vap_id;
++    msg->params.mac    = tlvf::mac_from_string(mac);
++    // The BSSID of the BSS the station is associated to (hostapd reports the BSS interface).
++    if (!vap_it->second.mac.empty()) {
++        msg->params.bssid = tlvf::mac_from_string(vap_it->second.mac);
++    }
++    // No association frame is available for a station that associated before the agent
++    // started: do not invent capabilities, only report the band of the radio.
++    msg->params.association_frame_length = 0;
++    msg->params.capabilities.band_5g_capable = m_radio_info.is_5ghz;
++    msg->params.capabilities.band_2g_capable =
++        (son::wireless_utils::which_freq_type(m_radio_info.vht_center_freq) ==
++         beerocks::eFreqType::FREQ_24G);
++
++    LOG(DEBUG) << "Existing client " << mac << " found on vap_id " << vap_id;
++    event_queue_push(Event::STA_Connected, msg_buff);
++}
++
+ bool ap_wlan_hal_nl80211::start_wps_pbc()
+ {
+     LOG(DEBUG) << "Start WPS PBC on interface " << m_radio_info.iface_name;
+@@ -1449,6 +1478,15 @@
+             }
+         }
+ 
++        // Stock hostapd does not normally report the association frame. In that case the BSSID
++        // stays zero and the agent would drop the client, so use the BSS the event came from.
++        if (msg->params.bssid == beerocks::net::network_utils::ZERO_MAC) {
++            auto bss_it = m_radio_info.available_vaps.find(vap_id);
++            if (bss_it != m_radio_info.available_vaps.end() && !bss_it->second.mac.empty()) {
++                msg->params.bssid = tlvf::mac_from_string(bss_it->second.mac);
++            }
++        }
++
+         auto assoc_frame = assoc_frame::AssocReqFrame::parse(
+             msg->params.association_frame, msg->params.association_frame_length, assoc_frame_type);
+ 
+--- a/common/beerocks/bwl/nl80211/mon_wlan_hal_nl80211.h
++++ b/common/beerocks/bwl/nl80211/mon_wlan_hal_nl80211.h
+@@ -10,6 +10,7 @@
+ #define _BWL_MON_WLAN_HAL_NL80211_H_
+ 
+ #include "base_wlan_hal_nl80211.h"
++#include "survey_utilization.h"
+ #include <bwl/mon_wlan_hal.h>
+ 
+ namespace bwl {
+@@ -89,6 +90,9 @@
+     // Private data-members:
+ private:
+     std::shared_ptr<char> m_temp_wav_value;
++
++    // Turns the cumulative survey counters into channel utilization / transmit percentages
++    SurveyUtilizationTracker m_survey_utilization;
+ };
+ 
+ } // namespace nl80211
+--- a/common/beerocks/bwl/nl80211/mon_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/mon_wlan_hal_nl80211.cpp
+@@ -105,6 +105,30 @@
+     radio_stats.errors_received = iface_stats.rx_errors;
+     radio_stats.noise           = 0;
+ 
++    // Channel utilization, transmit time and noise come from the survey of the channel in use
++    // (NL80211_CMD_GET_SURVEY). When the driver gives no usable survey the previous values are
++    // kept; nothing is invented.
++    nl80211_client::SurveyInfo survey_info;
++    if (m_nl80211_client && m_nl80211_client->get_survey_info(get_iface_name(), survey_info)) {
++        for (const auto &ch : survey_info.data) {
++            if (!ch.in_use) {
++                continue;
++            }
++            uint8_t utilization = 0, transmit = 0;
++            if (m_survey_utilization.update(ch.frequency_mhz, ch.time_on_ms, ch.time_busy_ms,
++                                            ch.time_tx_ms, utilization, transmit)) {
++                radio_stats.utilization = utilization;
++                radio_stats.transmit    = transmit;
++            }
++            if (ch.noise_dbm != 0) {
++                radio_stats.noise = ch.noise_dbm;
++            }
++            break;
++        }
++    } else {
++        LOG(DEBUG) << "No survey information for " << get_iface_name();
++    }
++
+     return true;
+ }
+ 
+@@ -291,6 +315,12 @@
+                 sta_stats.retrans_count = nla_get_u32(sinfo[NL80211_STA_INFO_TX_RETRIES]);
+             }
+ 
++            // TX Failed (transmit errors)
++            if (sinfo[NL80211_STA_INFO_TX_FAILED]) {
++                calc_curr_traffic(nla_get_u32(sinfo[NL80211_STA_INFO_TX_FAILED]),
++                                  sta_stats.tx_errors_cnt, sta_stats.tx_errors);
++            }
++
+             return true;
+         },
+         vap_iface_name);
+@@ -457,24 +487,23 @@
+ bool mon_wlan_hal_nl80211::generate_connected_clients_events(
+     bool &is_finished_all_clients, std::chrono::steady_clock::time_point max_iteration_timeout)
+ {
+-    LOG(TRACE) << __func__ << " - NOT IMPLEMENTED";
+-    is_finished_all_clients = true;
+-
+-    // TODO: implement the API (PPM-1152)
+-    // currently returning true even though not implemented in order not to break
+-    // the flow if this HAL is used by any flow, since the API return value is checked by
+-    // a common flow in the monitor.
+-    return true;
++    return enumerate_connected_clients(
++        is_finished_all_clients, max_iteration_timeout, [this](int vap_id, const std::string &mac) {
++            auto msg_buff =
++                ALLOC_SMART_BUFFER(sizeof(sACTION_MONITOR_CLIENT_ASSOCIATED_NOTIFICATION));
++            auto msg =
++                reinterpret_cast<sACTION_MONITOR_CLIENT_ASSOCIATED_NOTIFICATION *>(msg_buff.get());
++            LOG_IF(!msg, FATAL) << "Memory allocation failed!";
++            memset(msg_buff.get(), 0, sizeof(sACTION_MONITOR_CLIENT_ASSOCIATED_NOTIFICATION));
++            msg->vap_id = vap_id;
++            msg->mac    = tlvf::mac_from_string(mac);
++            event_queue_push(Event::STA_Connected, msg_buff);
++        });
+ }
+ 
+ bool mon_wlan_hal_nl80211::pre_generate_connected_clients_events()
+ {
+-    LOG(TRACE) << __func__ << " - NOT IMPLEMENTED";
+-
+-    // TODO: implement the API (PPM-1152)
+-    // currently returning true even though not implemented in order not to break
+-    // the flow if this HAL is used by any flow, since the API return value is checked by
+-    // a common flow in the monitor.
++    reset_connected_clients_enumeration();
+     return true;
+ }
+ 
+--- a/common/beerocks/bwl/nl80211/hostapd_sta_reply.h
++++ b/common/beerocks/bwl/nl80211/hostapd_sta_reply.h
+@@ -0,0 +1,115 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef _BWL_NL80211_HOSTAPD_STA_REPLY_H_
++#define _BWL_NL80211_HOSTAPD_STA_REPLY_H_
++
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++
++namespace bwl {
++namespace nl80211 {
++
++/**
++ * Parsed reply of the stock hostapd control interface commands STA-FIRST, STA-NEXT <mac> and
++ * STA <mac>. The first line is the station MAC address, followed by "key=value" lines:
++ *
++ *   <station MAC address>
++ *   flags=[AUTH][ASSOC][AUTHORIZED][WMM][HT]
++ *   aid=1
++ *   connected_time=1234
++ */
++struct sHostapdStaReply {
++    std::string mac;
++    std::string flags;
++    bool has_flags         = false;
++    int aid                = -1;
++    int64_t connected_time = -1;
++
++    /**
++     * True when hostapd reports the station as associated. Stations that only authenticated
++     * (flags without [ASSOC]) are not clients of the BSS yet and must not be reported.
++     * If a hostapd build reports no flags, a connected_time implies an association.
++     */
++    bool associated() const
++    {
++        if (has_flags) {
++            return flags.find("[ASSOC]") != std::string::npos;
++        }
++        return connected_time >= 0;
++    }
++};
++
++inline bool is_mac_text(const std::string &s)
++{
++    if (s.size() != 17) {
++        return false;
++    }
++    for (size_t i = 0; i < 17; ++i) {
++        const char c = s[i];
++        if ((i % 3) == 2) {
++            if (c != ':') {
++                return false;
++            }
++        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
++            return false;
++        }
++    }
++    return true;
++}
++
++/**
++ * Parse a STA-FIRST / STA-NEXT / STA reply.
++ *
++ * @return false when the reply does not describe a station: empty (end of the list), "OK",
++ * "FAIL" or anything whose first line is not a MAC address.
++ */
++inline bool parse_hostapd_sta_reply(const std::string &reply, sHostapdStaReply &out)
++{
++    out = {};
++    size_t pos = 0;
++    bool first = true;
++    while (pos < reply.size()) {
++        auto end = reply.find('\n', pos);
++        if (end == std::string::npos) {
++            end = reply.size();
++        }
++        std::string line = reply.substr(pos, end - pos);
++        pos              = end + 1;
++        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
++            line.pop_back();
++        }
++        if (first) {
++            if (!is_mac_text(line)) {
++                return false;
++            }
++            out.mac = line;
++            first   = false;
++            continue;
++        }
++        const auto eq = line.find('=');
++        if (eq == std::string::npos) {
++            continue;
++        }
++        const std::string key = line.substr(0, eq);
++        const std::string val = line.substr(eq + 1);
++        if (key == "flags") {
++            out.flags     = val;
++            out.has_flags = true;
++        } else if (key == "aid") {
++            out.aid = std::atoi(val.c_str());
++        } else if (key == "connected_time") {
++            out.connected_time = std::atoll(val.c_str());
++        }
++    }
++    return !first;
++}
++
++} // namespace nl80211
++} // namespace bwl
++
++#endif // _BWL_NL80211_HOSTAPD_STA_REPLY_H_
+--- a/common/beerocks/bwl/nl80211/survey_utilization.h
++++ b/common/beerocks/bwl/nl80211/survey_utilization.h
+@@ -0,0 +1,69 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef _BWL_NL80211_SURVEY_UTILIZATION_H_
++#define _BWL_NL80211_SURVEY_UTILIZATION_H_
++
++#include <cstdint>
++
++namespace bwl {
++namespace nl80211 {
++
++/**
++ * Turns the cumulative NL80211_SURVEY_INFO counters of the channel in use into channel
++ * utilization and transmit percentages scaled to 255 (255 = 100%), as the Multi-AP AP Metrics
++ * expect them.
++ *
++ * Between two samples on the same channel the ratio of the counter deltas is used, so the value
++ * reflects the last polling interval. The first sample on a channel (or after a counter reset)
++ * has no previous value and uses the ratio since the driver started counting. When the radio
++ * reports no on-channel time for the interval nothing is produced and the caller keeps the last
++ * value; nothing is invented.
++ */
++class SurveyUtilizationTracker {
++public:
++    bool update(uint32_t frequency_mhz, uint64_t time_on_ms, uint64_t time_busy_ms,
++                uint64_t time_tx_ms, uint8_t &utilization, uint8_t &transmit)
++    {
++        uint64_t on = time_on_ms, busy = time_busy_ms, tx = time_tx_ms;
++        if (m_has_prev && m_freq == frequency_mhz && time_on_ms >= m_on && time_busy_ms >= m_busy &&
++            time_tx_ms >= m_tx) {
++            on   = time_on_ms - m_on;
++            busy = time_busy_ms - m_busy;
++            tx   = time_tx_ms - m_tx;
++        }
++        m_has_prev = true;
++        m_freq     = frequency_mhz;
++        m_on       = time_on_ms;
++        m_busy     = time_busy_ms;
++        m_tx       = time_tx_ms;
++
++        if (on == 0) {
++            return false;
++        }
++        utilization = scale(busy, on);
++        transmit    = scale(tx, on);
++        return true;
++    }
++
++private:
++    static uint8_t scale(uint64_t part, uint64_t total)
++    {
++        if (part >= total) {
++            return 255;
++        }
++        return static_cast<uint8_t>((part * 255) / total);
++    }
++
++    bool m_has_prev = false;
++    uint32_t m_freq = 0;
++    uint64_t m_on = 0, m_busy = 0, m_tx = 0;
++};
++
++} // namespace nl80211
++} // namespace bwl
++
++#endif // _BWL_NL80211_SURVEY_UTILIZATION_H_
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor.cpp
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor.cpp
+@@ -444,7 +444,14 @@
+                 }
+                 LOG(DEBUG) << "Netlink events queue with fd = " << m_mon_hal_nl_events;
+             } else {
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++                // The stock OpenWrt nl80211 HAL receives its events through the hostapd
++                // control interface sockets and does not provide a netlink event socket.
++                LOG(DEBUG) << "No NL event socket (events come from the hostapd control "
++                              "interface)";
++#else
+                 LOG(ERROR) << "Couldn't get NL socket ";
++#endif
+                 m_mon_hal_nl_events = beerocks::net::FileDescriptor::invalid_descriptor;
+             }
+ 
+--- a/agent/src/beerocks/slave/tasks/capability_reporting_task.cpp
++++ b/agent/src/beerocks/slave/tasks/capability_reporting_task.cpp
+@@ -513,8 +513,15 @@
+      * For now, lets  enable all of them to be able to develop/test the unassociated stations stats feature
+      */
+     ap_capability_tlv->value().support_agent_initiated_rcpi_based_steering                  = true;
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++    // The stock OpenWrt nl80211 HAL does not implement unassociated STA measurements, so the
++    // capability is not advertised.
++    ap_capability_tlv->value().support_unassociated_sta_link_metrics_on_non_operating_bssid = false;
++    ap_capability_tlv->value().support_unassociated_sta_link_metrics_on_operating_bssid     = false;
++#else
+     ap_capability_tlv->value().support_unassociated_sta_link_metrics_on_non_operating_bssid = true;
+     ap_capability_tlv->value().support_unassociated_sta_link_metrics_on_operating_bssid     = true;
++#endif
+     ap_capability_tlv->value().support_agent_backhaul_sta_reconfiguration                   = true;
+ 
+     /**
