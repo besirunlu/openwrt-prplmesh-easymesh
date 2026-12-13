@@ -76,15 +76,15 @@
 + * Profile 2 features even if the controller advertises them: cap the controller profile that
 + * drives the transmitted TLVs at the agent's own profile.
 + */
-+inline void cap_controller_profile_to_agent_profile(AgentDB &db)
++template <typename DB> inline void cap_controller_profile_to_agent_profile(DB &db)
 +{
 +    using profile_t = wfa_map::tlvProfile2MultiApProfile::eMultiApProfile;
-+    if (db.device_conf.multi_ap_profile == profile_t::MULTIAP_PROFILE_1 &&
-+        !db.device_conf.is_multiap_profile_1_as_of_r4 &&
-+        db.controller_info.profile_support > profile_t::MULTIAP_PROFILE_1) {
++    if (db->device_conf.multi_ap_profile == profile_t::MULTIAP_PROFILE_1 &&
++        !db->device_conf.is_multiap_profile_1_as_of_r4 &&
++        db->controller_info.profile_support > profile_t::MULTIAP_PROFILE_1) {
 +        LOG(INFO) << "multi_ap_profile=1: capping controller profile "
-+                  << db.controller_info.profile_support << " to MULTIAP_PROFILE_1";
-+        db.controller_info.profile_support = profile_t::MULTIAP_PROFILE_1;
++                  << db->controller_info.profile_support << " to MULTIAP_PROFILE_1";
++        db->controller_info.profile_support = profile_t::MULTIAP_PROFILE_1;
 +    }
 +}
 +
@@ -236,7 +236,7 @@
              db->controller_info.profile_support =
                  wfa_map::tlvProfile2MultiApProfile::eMultiApProfile::MULTIAP_PROFILE_1_AS_OF_R4;
          }
-+        cap_controller_profile_to_agent_profile(*db);
++        cap_controller_profile_to_agent_profile(db);
      }
  
      auto controller_capability_tlv = cmdu_rx.getClass<wfa_map::tlvControllerCapability>();
@@ -294,7 +294,7 @@
                  db->controller_info.profile_support =
                      wfa_map::tlvProfile2MultiApProfile::eMultiApProfile::MULTIAP_PROFILE_1_AS_OF_R4;
              }
-+            cap_controller_profile_to_agent_profile(*db);
++            cap_controller_profile_to_agent_profile(db);
          }
          auto tlvProfile2MultiApProfile = m_cmdu_tx.addClass<wfa_map::tlvProfile2MultiApProfile>();
          if (!tlvProfile2MultiApProfile) {
