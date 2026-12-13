@@ -1,16 +1,18 @@
 > **EXPERIMENTAL PRE-RELEASE — not validated on any physical device or against any EasyMesh controller (including Huawei firmware).** A successful build is not evidence of interoperability. No firmware is flashed; everything is installed and removed with `apk`.
 
-Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6, `ramips/mt7621`, `mipsel_24kc`** (target device: Zyxel Multy M1), built by GitHub Actions from commit `c8e9466f4d63ca029729e4d21ba72c039ddf9eef` with the official SDK (SHA256 `e4e3f25962ddf3ed55207fed456ecd1d6e55f3482c976b3183a640df6ef0adf0`).
+Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6, `ramips/mt7621`, `mipsel_24kc`** (target device: Zyxel Multy M1), built by GitHub Actions from commit `362085b` (see the issue text for the full SHA) with the official SDK (SHA256 `e4e3f25962ddf3ed55207fed456ecd1d6e55f3482c976b3183a640df6ef0adf0`).
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r5.apk` | Agent only, size-optimised | 1,949,198 B | 8,302,822 B |
-| `prplmesh-mt7621-full-6.0.1-r5.apk` | Controller + Agent | 3,573,641 B | 14,628,836 B |
+| `prplmesh-mt7621-agent-6.0.1-r6.apk` | Agent only, size-optimised | 1,953,695 B | 8,333,451 B |
+| `prplmesh-mt7621-full-6.0.1-r6.apk` | Controller + Agent | 3,578,957 B | 14,651,245 B |
 
 ```text
-68aeaf36520b6dfc4e9819e7e1b889b4461b4d301a0b8906011a581e55188002  prplmesh-mt7621-agent-6.0.1-r5.apk
-d4fd2fd3fbedc5d6530c66f3cc5d9fe61811a47d2df59ae552125aac2e3772d5  prplmesh-mt7621-full-6.0.1-r5.apk
+81658485df056f90efa4810ddc53b9b6788153e57ac4f4abcc476fd7e5084703  prplmesh-mt7621-agent-6.0.1-r6.apk
+b5d0f5a2e79afdfb4fbff78627b97843fe0317115dca5558f59052cf56be9062  prplmesh-mt7621-full-6.0.1-r6.apk
 ```
+
+r6 adds existing-client discovery (hostapd `STA-FIRST`/`STA-NEXT`), BSSID on live association events, survey-based channel utilization/transmit/noise, per-station tx errors, and stops advertising unassociated STA link metrics. Not validated on hardware; see `docs/mt7621-nl80211-hal-gap-analysis.md`.
 
 Key points:
 
