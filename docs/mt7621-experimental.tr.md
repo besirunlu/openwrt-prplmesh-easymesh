@@ -1,5 +1,7 @@
 # Zyxel Multy M1 (MT7621) için deneysel prplMesh APK'ları
 
+[English (primary)](mt7621-experimental.md) — bu belge ek dil desteğidir; farklılık olursa İngilizce sürüm geçerlidir.
+
 > **DENEYSEL.** Bu paketler henüz hiçbir fiziksel cihazda ve hiçbir EasyMesh
 > Controller ile (Huawei dahil) doğrulanmadı. Derlemenin başarılı olması
 > uyumluluğun kanıtı değildir. Firmware yazmak veya cihazı yeniden flash etmek
@@ -11,21 +13,15 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r1.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`) | 2 498 309 B | 10 902 147 B |
-| `prplmesh-mt7621-full-6.0.1-r1.apk` | Controller + Agent | 3,56 MB | 14,6 MB |
+| `prplmesh-mt7621-agent-6.0.1-r2.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r2.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
-Yerel referans derlemesinin SHA256 değerleri (CI çıktısı `SHA256SUMS` dosyasında
-ayrıca yayınlanır; derlemenin bit-bit aynı olacağı garanti edilmez):
-
-```text
-dcef982a0e50846e22e802b173bf6e430d1adc462fa11d07a473a47a1012e9c7  prplmesh-mt7621-agent-6.0.1-r1.apk
-d50802e86686f8ca6bfa8f84ab205474a48c29396f81c6809316f012e7e95cbb  prplmesh-mt7621-full-6.0.1-r1.apk
-```
+Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
 İki paket aynı dosyaları kurduğu için birlikte kurulamaz (`apk` bunu
 `prplmesh-runtime` çakışması olarak reddeder).
 
-**Depolama uyarısı.** Agent-only paket kurulu 10,9 MB tutar; kurulu olmayan
+**Depolama uyarısı.** Agent-only paket kurulu ≈ 8,3 MB tutar; kurulu olmayan
 bağımlılıklar da eklenir (özellikle `libopenssl3` ≈ 4,6 MB, `libstdcpp6`,
 `libnl-route200`). Cihazda `wpad-mbedtls` olduğu için OpenSSL büyük olasılıkla
 kurulu değildir. ~17,6 MB overlay ile bu **çok sınırdadır**; kurmadan önce
@@ -71,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r1.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r1.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r2.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r1.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir

@@ -1,0 +1,192 @@
+# Experimental prplMesh APKs for MT7621 (Zyxel Multy M1)
+
+[Türkçe](mt7621-experimental.tr.md)
+
+> **EXPERIMENTAL.** These packages have not been validated on any physical
+> device or against any EasyMesh controller (including Huawei firmware). A
+> successful build is not evidence of interoperability. Nothing here requires
+> flashing firmware; every step below is reversible with `apk`.
+
+Target: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (Linux 6.12, musl, APK).
+The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
+
+## Two variants
+
+| Package | Contents | Compressed | Installed |
+|---|---|---|---|
+| `prplmesh-mt7621-agent-6.0.1-r2.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r2.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+
+The authoritative SHA256 values, sizes and ELF checks are published with each
+CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
+
+The two packages install the same paths and therefore cannot be installed
+together (`apk` rejects the `prplmesh-runtime` conflict).
+
+**Storage warning.** The agent-only package installs ≈ 8.3 MB, plus any
+dependencies that are not yet present (notably `libopenssl3`, ≈ 4.6 MB
+installed, `libstdcpp6`, `libnl-route200`). A device running `wpad-mbedtls`
+probably does not have OpenSSL installed. With roughly 17.6 MB of free overlay
+this is **tight**; check `df -h /overlay` and
+`apk info -e libopenssl3 libstdcpp6 libnl-route200` before installing.
+
+### Size optimisation (agent-only)
+
+Compared with the first build of the same package, the agent-only variant is
+built with `-Os` instead of upstream's forced `-O2`, with
+`-ffunction-sections -fdata-sections` and `-Wl,--gc-sections --as-needed`:
+compressed 2.50 MB → 1.95 MB (−22 %), installed 10.9 MB → 8.3 MB (−24 %). The
+Controller + Agent variant keeps the upstream flags. RAM usage was not
+measured (see the test plan). `-Os` changes code generation; it is covered by
+the same hardware test plan.
+
+## The `UPDATE` hostapd command and the Wi-Fi configuration
+
+prplMesh's nl80211 HAL applies controller-provided BSS/channel settings by
+rewriting the hostapd configuration file and sending hostapd an `UPDATE `
+command. Stock OpenWrt hostapd has no such command (`UNKNOWN COMMAND`), so the
+change cannot be applied and the rewritten file would diverge from the running
+hostapd.
+
+This is handled in the HAL, without touching the `wpad` package
+(`patches/130-stock-hostapd-reload-config.patch`):
+
+- The stock equivalent, `RELOAD_CONFIG`, re-reads the file netifd generated
+  (`/var/run/hostapd-phyN.conf`) and is used instead of `UPDATE `.
+- **Disabled by default.** With `prplmesh.config.apply_controller_wifi_config=0`
+  the agent does **not** apply controller BSS/channel settings (it logs a
+  warning) and leaves the running Wi-Fi untouched.
+- With `=1`, the controller's SSID/key/channel settings are applied to the
+  running radios (a BSS may restart briefly). The service must be restarted
+  after changing the option.
+- All changes are confined to `/var/run`; `wifi reload` or a reboot regenerates
+  the configuration from UCI and restores the previous state.
+
+This behaviour is **not validated on hardware**.
+
+## Install (per device)
+
+1. Take backups and gather information:
+
+   ```sh
+   sysupgrade -b /tmp/pre-prplmesh-backup.tar.gz   # copy it off the device
+   cp /etc/config/wireless /etc/config/wireless.pre-prplmesh
+   cp /etc/config/network  /etc/config/network.pre-prplmesh
+   df -h /overlay
+   ls -l /var/run/hostapd/
+   ubus list 'hostapd.*'
+   uci show wireless | grep -E "=wifi-(device|iface)|\.device=|\.mode="
+   ```
+
+2. Copy and install (dependencies come from the official feed if the device
+   has Internet access):
+
+   ```sh
+   scp -O prplmesh-mt7621-agent-6.0.1-r2.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk   # compare with SHA256SUMS
+   apk update
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk
+   ```
+
+   Installation does **not** start the service: with `enabled='0'` the init
+   script registers no process. `wpad`, `hostapd` and `wpa_supplicant` are never
+   replaced.
+
+3. Adjust interface names to your device. Defaults are `phy0-ap0` / `phy1-ap0`
+   and `default_radio0` / `default_radio1`; compare with step 1 and change if
+   needed:
+
+   ```sh
+   uci set prplmesh.config.mandatory_interfaces='phy0-ap0,phy1-ap0'
+   uci set prplmesh.radio0.hostap_iface='phy0-ap0'
+   uci set prplmesh.radio0.hostap_iface_steer_vaps='phy0-ap0'
+   uci set prplmesh.radio0.wireless_section='default_radio0'
+   uci set prplmesh.radio0.wireless_device='radio0'
+   uci set prplmesh.radio1.hostap_iface='phy1-ap0'
+   uci set prplmesh.radio1.hostap_iface_steer_vaps='phy1-ap0'
+   uci set prplmesh.radio1.wireless_section='default_radio1'
+   uci set prplmesh.radio1.wireless_device='radio1'
+   uci set prplmesh.config.backhaul_wire_iface='br-lan'
+   uci commit prplmesh
+   ```
+
+## Run, and the controller role
+
+The role is selected with `management_mode`; the controller role is **not**
+enabled by default:
+
+| Value | Meaning |
+|---|---|
+| `Multi-AP-Agent` (default) | Join an external controller (e.g. Huawei) as an agent |
+| `Multi-AP-Controller` | Controller only (`-full` package only) |
+| `Multi-AP-Controller-and-Agent` | Both (`-full` package only) |
+
+```sh
+uci set prplmesh.config.management_mode='Multi-AP-Agent'
+uci set prplmesh.config.enabled='1'
+uci commit prplmesh
+/etc/init.d/prplmesh start
+logread -e prplmesh; ps w | grep -E '[i]eee1905|[b]eerocks'
+```
+
+If the preflight check fails (missing hostapd socket or binary, invalid mode)
+the service does **not** start and the reason is written to `logread`.
+
+## Remove and roll back
+
+```sh
+/etc/init.d/prplmesh stop
+uci set prplmesh.config.enabled='0'; uci commit prplmesh
+wifi reload                          # regenerate hostapd configuration from UCI
+apk del prplmesh-mt7621-agent        # or prplmesh-mt7621-full
+rm -rf /opt/prplmesh /etc/prplmesh /etc/config/prplmesh   # optional: leftover settings
+```
+
+If Wi-Fi or networking misbehaves:
+
+```sh
+cp /etc/config/wireless.pre-prplmesh /etc/config/wireless
+cp /etc/config/network.pre-prplmesh  /etc/config/network
+/etc/init.d/network restart && wifi
+```
+
+As a last resort restore the backup with
+`sysupgrade -r /tmp/pre-prplmesh-backup.tar.gz` (this restores configuration;
+it does not write firmware).
+
+## Known compatibility issues and unverified items
+
+- **No device validation:** never run on a Zyxel Multy M1.
+- **Huawei interoperability unknown:** whether the Huawei HG8245X6-10 firmware,
+  acting as controller, works with a prplMesh agent (IEEE 1905.1 / Multi-AP
+  profile, AP-autoconfiguration WSC/M2) is not verified.
+- **Radio/interface names** (`phy0-ap0`, `phy1-ap0`) are assumed from the
+  MT7915E layout and must be checked on the device.
+- **The `RELOAD_CONFIG` path** (only with `apply_controller_wifi_config=1`) is
+  untested: BSS restarts, client drops or races with netifd are possible. In
+  the default mode the agent may report success to the controller although the
+  controller's BSS/channel request was intentionally not applied.
+- **Multi-AP hostapd options:** whether the stock `wpad-mbedtls` build supports
+  the `multi_ap=` BSS settings the agent writes is unverified.
+- **MIPS compatibility:** all ELF files were verified as MIPS32r2, little-endian,
+  o32, musl soft-float (`BUILD-INFO.txt`). No binary has unresolved
+  `__atomic`/`__sync` symbols or needs `libatomic`. Runtime alignment and atomic
+  behaviour have not been exercised on hardware.
+- **Dependency APKs** (the `reference-dependencies-*` artifact) are for
+  reference only; do not install them over system libraries.
+
+## Test plan on physical devices
+
+1. After `apk add`, confirm no prplMesh process is running.
+2. Start with `enabled=1`; confirm there are no hostapd socket, nl80211 or ubus
+   errors in `logread` and that Wi-Fi stays up without interruption.
+3. On the Huawei controller, confirm the agent appears in the 1905.1 topology
+   with an Ethernet connection.
+4. With `apply_controller_wifi_config=0`, confirm SSID, key and channel do not
+   change.
+5. (Optional) With `=1`, check whether the controller's settings are applied and
+   that `wifi reload` restores the previous state.
+6. Measure memory, overlay usage and CPU load with `free`, `df -h /overlay` and
+   `top` (agent-only vs. full).
+7. After a reboot, confirm the service starts only when `enabled=1`.
+8. Exercise the removal and rollback procedure.

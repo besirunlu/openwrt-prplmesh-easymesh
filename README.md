@@ -2,6 +2,8 @@
 
 [English](README.en.md)
 
+**Experimental MT7621 (Zyxel Multy M1) APKs: [English guide](docs/mt7621-experimental.md) · [Türkçe](docs/mt7621-experimental.tr.md)** (not validated on hardware)
+
 **[Published Russian article on Habr](https://habr.com/ru/articles/1061592/)** · **[Install guide: English](docs/install-en.md) / [Russian](docs/install-ru.md)** · **[Latest binary release](https://github.com/krotname/openwrt-prplmesh-easymesh/releases/latest)**
 
 ![Three access points connected by Ethernet in one expandable LAN](assets/hero-wired-easymesh.png)
