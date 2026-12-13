@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2317  # stub functions are invoked by the sourced init script
+# shellcheck disable=SC2317,SC2329  # stub functions are invoked by the sourced init script
 # Behavioural test of the init script start decisions, using stubbed rc.common, procd, uci and
 # a fake sysfs/hostapd socket tree. Nothing touches the host network configuration.
 set -euo pipefail
