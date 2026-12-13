@@ -52,7 +52,12 @@ for variant in agent full; do
 
     # --- steering needs trusted measurements on current AND target AP ---
     has "$ctl/tasks/optimal_path_task.cpp" "target_trusted" "target AP not checked"
-    has "$ctl/tasks/optimal_path_task.cpp" "get_cross_phy_rate_age_ms()" "PHY age not checked"
+    has "$ctl/tasks/optimal_path_task.cpp" "get_cross_rx_phy_rate_age_ms()" "RX PHY age not checked"
+    has "$ctl/db/station.cpp" "cross_tx_phy_rate_time" "TX PHY rate has no own timestamp"
+    hasnt "$ctl/db/station.cpp" "cross_phy_rate_time " "shared PHY timestamp"
+    # no unconditional sibling fallback: only the backhaul-manager radio remap is accepted
+    has "$ctl/tasks/optimal_path_task.cpp" "measurement_key(database, target_radio, sta_mac)" "target key"
+    hasnt "$ctl/tasks/optimal_path_task.cpp" "sibling.empty() && station->get_cross_rx_rssi" "unconditional sibling fallback"
     has "$ctl/db/measurement_validity.h" "target_rssi_trusted" "no target condition"
 
     # --- no needless repeats after an explicit failure ---

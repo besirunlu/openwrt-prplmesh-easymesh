@@ -316,7 +316,7 @@
      auto it = m_cross_rx_rssi.find(ap_mac_);
      if (it == m_cross_rx_rssi.end()) {
          std::shared_ptr<rssi_measurement> m =
-@@ -153,9 +201,64 @@
+@@ -153,9 +201,72 @@
      }
  }
  
@@ -342,18 +342,21 @@
 +    namespace meas = prplmesh::controller::measurement;
 +    const auto kind = meas::classify_rssi_report(rssi, rx_packets);
 +    bool updated    = false;
++    // RX and TX rates are independent: each keeps its own value and its own time, so refreshing
++    // one never makes the other look current.
 +    if (meas::may_update_phy_rate(kind, rx_phy_rate_100kb)) {
-+        cross_rx_phy_rate_100kb = rx_phy_rate_100kb;
-+        updated                 = true;
++        cross_rx_phy_rate_100kb  = rx_phy_rate_100kb;
++        cross_rx_phy_rate_time   = std::chrono::steady_clock::now();
++        cross_rx_phy_rate_valid  = true;
++        updated                  = true;
 +    }
 +    if (meas::may_update_phy_rate(kind, tx_phy_rate_100kb)) {
-+        cross_tx_phy_rate_100kb = tx_phy_rate_100kb;
-+        updated                 = true;
++        cross_tx_phy_rate_100kb  = tx_phy_rate_100kb;
++        cross_tx_phy_rate_time   = std::chrono::steady_clock::now();
++        cross_tx_phy_rate_valid  = true;
++        updated                  = true;
 +    }
-+    if (updated) {
-+        cross_phy_rate_time  = std::chrono::steady_clock::now();
-+        cross_phy_rate_valid = true;
-+    } else {
++    if (!updated) {
 +        LOG(DEBUG) << "PHY rates of " << mac << " not updated (rssi=" << int(rssi)
 +                   << " packets=" << int(rx_packets) << " rx=" << rx_phy_rate_100kb
 +                   << " tx=" << tx_phy_rate_100kb << "), kept rx=" << cross_rx_phy_rate_100kb
@@ -362,9 +365,14 @@
 +    return updated;
 +}
 +
-+int64_t Station::get_cross_phy_rate_age_ms() const
++int64_t Station::get_cross_rx_phy_rate_age_ms() const
 +{
-+    return cross_phy_rate_valid ? age_ms_since(cross_phy_rate_time) : -1;
++    return cross_rx_phy_rate_valid ? age_ms_since(cross_rx_phy_rate_time) : -1;
++}
++
++int64_t Station::get_cross_tx_phy_rate_age_ms() const
++{
++    return cross_tx_phy_rate_valid ? age_ms_since(cross_tx_phy_rate_time) : -1;
 +}
 +
 +uint32_t Station::get_cross_rx_failure_count(const std::string &ap_mac_) const
@@ -383,19 +391,21 @@
  
 --- a/controller/src/beerocks/master/db/station.h
 +++ b/controller/src/beerocks/master/db/station.h
-@@ -75,6 +75,11 @@
+@@ -75,6 +75,13 @@
  
      uint16_t cross_rx_phy_rate_100kb   = 0;
      uint16_t cross_tx_phy_rate_100kb   = 0;
 +    /**< set when cross_{rx,tx}_phy_rate_100kb were last updated from a valid measurement */
-+    std::chrono::steady_clock::time_point cross_phy_rate_time;
-+    bool cross_phy_rate_valid = false;
++    std::chrono::steady_clock::time_point cross_rx_phy_rate_time;
++    std::chrono::steady_clock::time_point cross_tx_phy_rate_time;
++    bool cross_rx_phy_rate_valid = false;
++    bool cross_tx_phy_rate_valid = false;
 +    /**< 11k beacon measurement probe went unanswered: capability is unconfirmed, not "unsupported" */
 +    bool beacon_measurement_probe_unanswered = false;
      double cross_estimated_rx_phy_rate = 0.0;
      double cross_estimated_tx_phy_rate = 0.0;
      bool supports_24ghz                = true;
-@@ -174,6 +179,22 @@
+@@ -174,6 +181,23 @@
      void set_beacon_measurement(const std::string &ap_mac_, uint8_t rcpi, uint8_t rsni);
      bool get_cross_rx_rssi(const std::string &ap_mac_, int8_t &rssi, int8_t &rx_packets);
      void set_cross_rx_rssi(const std::string &ap_mac_, int8_t rssi, int8_t rx_packets);
@@ -411,14 +421,15 @@
 +     */
 +    bool update_cross_phy_rates(int8_t rssi, int8_t rx_packets, uint16_t rx_phy_rate_100kb,
 +                                uint16_t tx_phy_rate_100kb);
-+    /** Age of the stored PHY rates in milliseconds, -1 if none was ever stored. */
-+    int64_t get_cross_phy_rate_age_ms() const;
++    /** Age of the stored RX/TX PHY rate in milliseconds (each has its own time), -1 if never set. */
++    int64_t get_cross_rx_phy_rate_age_ms() const;
++    int64_t get_cross_tx_phy_rate_age_ms() const;
 +    /** Number of failed RSSI reports for this AP since its last valid one (diagnostics, retries). */
 +    uint32_t get_cross_rx_failure_count(const std::string &ap_mac_) const;
      void clear_cross_rssi();
      void set_bss(std::shared_ptr<Agent::sRadio::sBss> bss);
      std::shared_ptr<Agent::sRadio::sBss> get_bss();
-@@ -227,6 +248,10 @@
+@@ -227,6 +251,10 @@
  
      class rssi_measurement;
      std::unordered_map<std::string, std::shared_ptr<rssi_measurement>> m_cross_rx_rssi;
@@ -564,7 +575,7 @@
                  * when a notification arrives, it means a large change in rx_rssi occurred (above the defined thershold)
 --- a/controller/src/beerocks/master/tasks/optimal_path_task.cpp
 +++ b/controller/src/beerocks/master/tasks/optimal_path_task.cpp
-@@ -26,6 +26,37 @@
+@@ -26,6 +26,46 @@
  
  #define MAX_REQUEST_CYCLES 2
  #define DELAY_COUNT_LIMIT 2
@@ -576,22 +587,31 @@
 + * repeating the same request would not change that, so the task decides with what it has (APs
 + * without a trusted measurement are never chosen as targets).
 + */
++/**
++ * Key under which the cross measurement of a radio is stored. The only remapping done by the
++ * measurement flow is for the radio of the wireless backhaul (bSTA) of an agent and a 5 GHz
++ * client: the response is stored under the 5 GHz sibling BSS. No other radio, and no other
++ * band, may borrow another radio's measurement.
++ */
++std::string measurement_key(son::db &database, const std::string &radio, const std::string &sta_mac)
++{
++    auto agent = database.get_agent_by_radio_uid(tlvf::mac_from_string(radio));
++    if (agent && agent->backhaul.wireless_backhaul_radio &&
++        agent->backhaul.wireless_backhaul_radio->radio_uid == tlvf::mac_from_string(radio) &&
++        database.is_sta_5ghz(tlvf::mac_from_string(sta_mac))) {
++        return database.get_5ghz_sibling_bss(radio);
++    }
++    return radio;
++}
++
 +bool explicit_measurement_failure(son::db &database, Station &station,
 +                                  const std::set<std::string> &hostaps)
 +{
 +    int8_t rssi, packets;
 +    for (const auto &hostap : hostaps) {
-+        std::vector<std::string> keys = {hostap};
-+        const auto sibling            = database.get_5ghz_sibling_bss(hostap);
-+        if (!sibling.empty()) {
-+            keys.push_back(sibling);
-+        }
-+        bool trusted = false, failed = false;
-+        for (const auto &key : keys) {
-+            trusted |= station.get_cross_rx_rssi(key, rssi, packets);
-+            failed |= station.get_cross_rx_failure_count(key) > 0;
-+        }
-+        if (!trusted && failed) {
++        const auto key = measurement_key(database, hostap, tlvf::mac_to_string(station.mac));
++        if (!key.empty() && !station.get_cross_rx_rssi(key, rssi, packets) &&
++            station.get_cross_rx_failure_count(key) > 0) {
 +            return true;
 +        }
 +    }
@@ -602,7 +622,7 @@
  #define DELTA_BURST_LIMIT 20
  #define DEC_WINDOW_LIMIT 20
  #define MAX_WINDOW_SIZE 200
-@@ -167,7 +198,15 @@
+@@ -167,7 +207,15 @@
              TASK_LOG(DEBUG) << "settings_client_11k_roaming is not enabled!";
          }
          if (database.get_sta_beacon_measurement_support_level(sta_mac) == BEACON_MEAS_UNSUPPORTED) {
@@ -618,7 +638,7 @@
          }
          //////////////////////
  
-@@ -1574,15 +1613,37 @@
+@@ -1574,15 +1622,37 @@
          {
              // Safety: never steer on missing, stale or invalid measurements.
              int8_t cur_rssi = beerocks::RSSI_INVALID, cur_packets = -1;
@@ -626,20 +646,20 @@
 +            const bool cur_trusted =
 +                station->get_cross_rx_rssi(current_hostap, cur_rssi, cur_packets);
 +
-+            // The target AP needs a trusted measurement as well (the same radio, or for the
-+            // backhaul-manager radio the 5 GHz sibling key the measurement was stored under).
++            // The target AP needs a trusted measurement of its own radio. The only accepted
++            // alternative key is the one the measurement flow itself stores the backhaul-manager
++            // radio's 5 GHz measurement under; a sibling radio of another band is never used.
 +            const auto target_radio = database.get_bss_parent_radio(chosen_bssid);
++            const auto target_key =
++                target_radio.empty() ? std::string() : measurement_key(database, target_radio, sta_mac);
 +            int8_t tgt_rssi = beerocks::RSSI_INVALID, tgt_packets = -1;
-+            bool target_trusted = !target_radio.empty() &&
-+                                  station->get_cross_rx_rssi(target_radio, tgt_rssi, tgt_packets);
-+            if (!target_trusted && !target_radio.empty()) {
-+                const auto sibling = database.get_5ghz_sibling_bss(target_radio);
-+                target_trusted =
-+                    !sibling.empty() && station->get_cross_rx_rssi(sibling, tgt_rssi, tgt_packets);
-+            }
++            const bool target_trusted =
++                !target_key.empty() &&
++                station->get_cross_rx_rssi(target_key, tgt_rssi, tgt_packets);
 +
-+            // PHY rates older than the validity window are as good as missing.
-+            const auto phy_age = station->get_cross_phy_rate_age_ms();
++            // PHY rates older than the validity window are as good as missing; the RX rate is
++            // used for the decision and has its own age.
++            const auto phy_age = station->get_cross_rx_phy_rate_age_ms();
 +            const uint32_t phy_rate_100kb =
 +                (phy_age >= 0 && phy_age <= prplmesh::controller::measurement::kMaxMeasurementAgeMs)
 +                    ? station->cross_rx_phy_rate_100kb
@@ -662,7 +682,7 @@
                  finish();
                  return;
              }
-@@ -1863,6 +1924,16 @@
+@@ -1863,6 +1933,16 @@
      } else if (is_delay_match_window(temp_cross_hostaps, current_hostap)) {
          return true;
      }
@@ -679,7 +699,7 @@
      return false;
  }
  
-@@ -1902,6 +1973,17 @@
+@@ -1902,6 +1982,17 @@
          if (is_backhaul_manager && database.is_sta_5ghz(tlvf::mac_from_string(sta_mac))) {
              hostap_tmp = database.get_5ghz_sibling_bss(hostap);
          }

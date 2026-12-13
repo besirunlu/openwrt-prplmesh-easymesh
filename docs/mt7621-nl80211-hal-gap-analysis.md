@@ -186,12 +186,15 @@ measurement arrived and `optimal_path_task` saw a PHY rate of zero.
 
 - Reports are classified (`failed` / `passive` / `active`). A failed report only increments a
   failure counter. PHY rates are updated only from non-failed reports and only with non-zero
-  values, and carry a timestamp; a PHY rate older than 300 s counts as missing for PHY-based
+  values, and RX and TX each carry their own timestamp; a PHY rate older than 300 s counts as missing for PHY-based
   steering.
 - Active and passive RSSI are kept in separate maps; reading returns the newer trusted one
   (active wins a tie). The uplink RCPI of Associated STA Link Metrics (a real, driver-reported
   value) is stored as the passive RSSI of the serving radio. Nothing is averaged or relabelled.
-- Automatic steering needs a trusted measurement on the current and the target AP.
+- Automatic steering needs a trusted measurement on the current and the target AP. The target is
+  looked up under its own radio; the only other key accepted is the 5 GHz sibling BSS under which
+  the measurement flow itself stores the backhaul-manager radio for a 5 GHz client. A radio never
+  borrows the measurement of a sibling radio of another band.
 - An AP that explicitly reported a failed measurement is skipped instead of re-measured; the
   task decides with the measurements that exist. Unanswered requests keep the previous bounded
   retry (`DELAY_COUNT_LIMIT`).
