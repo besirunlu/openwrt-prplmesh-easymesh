@@ -1,9 +1,9 @@
 EXPERIMENTAL: not validated on physical hardware or against any EasyMesh controller.
-Package: prplmesh-mt7621-full-6.0.1-r4 (prplmesh-mt7621-full-6.0.1-r4.apk)
+Package: prplmesh-mt7621-full-6.0.1-r5 (prplmesh-mt7621-full-6.0.1-r5.apk)
 Target: ramips/mt7621, mipsel_24kc, OpenWrt 25.12.6
-Source commit: e22f7236377c215faab1d8fdf379a8188d12514e
-Compressed size (bytes): 3575943
-Installed size (bytes): 14642673
+Source commit: 7f7e83370756d738cf822d1b64f580b21599fb81
+Compressed size (bytes): 3573641
+Installed size (bytes): 14647117
 
 ELF check (class/data/machine and NEEDED libraries):
 == opt/prplmesh/bin/beerocks_agent
