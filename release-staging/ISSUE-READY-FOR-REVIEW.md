@@ -1,9 +1,20 @@
 ## Summary
 
-Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6 / `ramips/mt7621` / `mipsel_24kc`** (Zyxel Multy M1), in two variants: **agent-only** and **controller + agent**. Revision **r3** fixes the blocker found in the first hardware test of r2. Controller-driven Wi-Fi configuration stays **disabled by default**. Only the first hardware test of r2 has been done; r3 is not yet validated on hardware.
+Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6 / `ramips/mt7621` / `mipsel_24kc`** (Zyxel Multy M1), in two variants: **agent-only** and **controller + agent**. Revision **r4** adds opt-in WSC interoperability switches after r3 hardware testing (r3 fixed the bridge/wired-backhaul blocker found with r2: backhaul now reaches OPERATIONAL and the Huawei UI shows the Zyxel as Agent). Remaining blocker: no WSC M2 is received. Controller-driven Wi-Fi configuration stays **disabled by default**. Only the first hardware test of r2 has been done; r4 is not yet validated on hardware.
 
-- **Final commit (built by CI):** `37537de2c2e3d9155ed242229e9d9834291c1bd7`
-- Package revision: `6.0.1-r3`
+- **Final commit (built by CI):** `e22f7236377c215faab1d8fdf379a8188d12514e`
+- Package revision: `6.0.1-r4`
+
+## Changes in r4
+
+All options are UCI-selectable, independent and default to the unmodified upstream behaviour (see `docs/mt7621-experimental.md`):
+
+- `wsc_uuid_e_mode=derived`: stable RFC 4122 v5 UUID-E from the AL MAC (same for every radio); default `ff` (upstream).
+- `wsc_serial_mode=stable`: hardware serial, else `prplmesh-<AL MAC>`; default `legacy`.
+- `multi_ap_profile=1`: Profile 1 compatibility test, with Profile TLVs and controller profile kept consistent; default `2`.
+- `wsc_diagnostics=1`: `[interop]` logs for controller discovery, source MAC vs 1905.1 neighbors, profiles and WSC M1/M2 (no secrets).
+- The M1 MAC attribute stays the AL MAC; the controller destination is not overridden; controller-driven Wi-Fi configuration stays disabled.
+- New regression test `tests/test-wsc-interop.sh`.
 
 ## Changes in r3
 
@@ -24,8 +35,8 @@ Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6 / `ramips/mt7621` / `
 
 | Workflow | Result |
 |---|---|
-| [Build MT7621 EasyMesh APKs (experimental)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49104709809) | success |
-| [Verify (recipe, MT7621, regression tests, shellcheck)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49104758454) | success (later commit, test-only shellcheck fix) |
+| [Build MT7621 EasyMesh APKs (experimental)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49111859173) | success |
+| [Verify (recipe, MT7621, regression tests, shellcheck)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49111859109) | success |
 
 ## Packages
 
@@ -33,8 +44,8 @@ Artifacts of the build run above (separate per variant; reference dependencies a
 
 | Package | Compressed | Installed | SHA256 |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r3.apk` | 1,945,379 B | 8,307,767 B | `90aabde5ac3567603f0ea394a3bf1a43f1f79fae6a6cbe9119f79cdd95e62f7d` |
-| `prplmesh-mt7621-full-6.0.1-r3.apk` | 3,567,161 B | 14,629,681 B | `7e37816e0ede632aa07442fafbbeb3e16411aab734080ac801ee2349606e33cb` |
+| `prplmesh-mt7621-agent-6.0.1-r4.apk` | 1,947,905 B | 8,316,683 B | `3f531df2a8b1e0e46829e83fd10595ce0491ac917883a7c1dc67379c117baf96` |
+| `prplmesh-mt7621-full-6.0.1-r4.apk` | 3,575,943 B | 14,642,673 B | `92297c25d5e4f461bde2832a7e7e55bb018a85bafdc8097a1bdf5853f61931be` |
 
 ## Known risks
 
