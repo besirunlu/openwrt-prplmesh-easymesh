@@ -2,8 +2,15 @@
 
 Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6 / `ramips/mt7621` / `mipsel_24kc`** (Zyxel Multy M1), in two variants: **agent-only** and **controller + agent**. Revision **r7** adds passive associated-client metrics, steering safety and capability enforcement on top of r6, which adds nl80211 HAL client discovery, live client tracking and associated-client/channel metrics (gap analysis in `docs/mt7621-nl80211-hal-gap-analysis.md`) on top of r5, which adds a diagnostic WSC M1 destination override on top of the r4 opt-in WSC interoperability switches, after r3/r4 hardware testing (r3 fixed the bridge/wired-backhaul blocker found with r2: backhaul now reaches OPERATIONAL and the Huawei UI shows the Zyxel as Agent). Remaining blocker: no WSC M2 is received. Controller-driven Wi-Fi configuration stays **disabled by default**. r2 and r3 were hardware-tested; r5 is not yet validated on hardware.
 
-- **Final commit (built by CI):** `7d6a5a94f3530521ac724461a8863c3ebd7847ce`
-- Package revision: `6.0.1-r9`
+- **Final commit (built by CI):** `9b035e8b2e955521f23f76bf94a9c0b1ff5bbce6`
+- Package revision: `6.0.1-r10`
+
+## Changes in r10
+
+- Reported channel is matched with the requested primary channel or the center channel of the block named by the report's operating class (hardware: class 128, channel 122 for primary 116).
+- A fresh valid 802.11k beacon RCPI of the target counts as its trusted measurement for steering, kept apart from the uplink RSSI; the current AP still needs a trusted uplink value.
+- Token-0 reports are rejected for a BSS and channel whose earlier request ended within 10 s; a generic hostapd FAIL no longer means missing 802.11k; request fields are written little-endian on any host.
+- Tests replay two raw hardware captures (AP1 token 12, AP2 token 0). Not validated on hardware.
 
 ## Changes in r9
 
@@ -71,8 +78,8 @@ All options are UCI-selectable, independent and default to the unmodified upstre
 
 | Workflow | Result |
 |---|---|
-| [Build MT7621 EasyMesh APKs (experimental)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49173061684) | success |
-| [Verify (recipe, MT7621, regression tests, shellcheck)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49173061614) | success |
+| [Build MT7621 EasyMesh APKs (experimental)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49175385193) | success |
+| [Verify (recipe, MT7621, regression tests, shellcheck)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49175385242) | success |
 
 ## Packages
 
@@ -80,8 +87,8 @@ Artifacts of the build run above (separate per variant; reference dependencies a
 
 | Package | Compressed | Installed | SHA256 |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r9.apk` | 1,966,422 B | 8,358,215 B | `93cd34eb9dcd2c0c75676ab8b8b17191d1e077e014ef92157c5d147ab29073f9` |
-| `prplmesh-mt7621-full-6.0.1-r9.apk` | 3,606,108 B | 14,700,513 B | `ed4cef94c9a01db7523e57319147a2a6ab36875a296ce9043c576723edc4391c` |
+| `prplmesh-mt7621-agent-6.0.1-r10.apk` | 1,967,554 B | 8,358,255 B | `693c387d93eb3ccef6ad5a4f08ed4c7ea8d5beef6e5528dbe49c892b7b841d96` |
+| `prplmesh-mt7621-full-6.0.1-r10.apk` | 3,608,223 B | 14,708,729 B | `c30364cf69eab286a7c6ca73e665d96fe59e5c7c0927babe604efad89f54c91e` |
 
 ## Known risks
 
