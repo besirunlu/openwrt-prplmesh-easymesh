@@ -13,8 +13,8 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r7.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
-| `prplmesh-mt7621-full-6.0.1-r7.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r8.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r8.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
 Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
@@ -67,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r7.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r7.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r8.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r8.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r7.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r8.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
@@ -237,3 +237,11 @@ yeteneklerle kaydedilir ("desteklenmiyor" sayılmaz). Eşlenmemiş istemci ölç
 yeteneği ilan eden ajanlardan istenir. Pasif bir ölçüm hiçbir zaman aktif ölçüm başarısı olarak
 bildirilmez. Ayrıntılar: [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md)
 (İngilizce). Donanımda doğrulanmadı.
+
+## r8: ölçüm ayrımı ve geçerlilik
+
+r8'de başarısız bir aktif ölçüm (`rx_rssi=-127`, `rx_packets=-1`, PHY 0) artık geçerli RSSI/PHY
+değerlerinin üzerine yazmaz; aktif ve pasif RSSI ayrı saklanır; otomatik yönlendirme hem mevcut
+hem hedef AP için güvenilir ölçüm gerektirir; yanıtlanmayan 802.11k denemesi "desteklenmiyor"
+değil "doğrulanamadı" sayılır; sık tekrarlayan HAL/ARP debug günlükleri dakikada bir ile
+sınırlanır. Ayrıntılar İngilizce ana belgede ve gap analysis dosyasındadır. Donanımda doğrulanmadı.

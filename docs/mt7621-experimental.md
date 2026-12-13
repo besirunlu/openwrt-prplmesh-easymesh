@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r7.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r7.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r8.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r8.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r7.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r7.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r8.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r8.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r7.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r8.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -281,6 +281,18 @@ it does not write firmware).
   capabilities; unassociated measurement requests go only to agents that advertise the
   capability. See the "r7" section of the
   [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md).
+- **Measurement separation and validity (r8, not validated on hardware):** a failed
+  active RSSI measurement (`rx_rssi=-127`, `rx_packets=-1`, PHY rate 0) no longer
+  overwrites valid stored values; active and passive RSSI are stored separately (the
+  newer trusted one is used) and the uplink RCPI of Associated STA Link Metrics is kept
+  as the passive RSSI of the serving radio; PHY rates are only updated from reports with
+  a valid RSSI and a non-zero rate; automatic steering requires trusted measurements on
+  the current **and** the target AP (and a fresh non-zero PHY rate for PHY-based
+  decisions); an AP that explicitly reported a failed measurement is not re-measured; an
+  unanswered 802.11k probe is reported as "unconfirmed", not "unsupported"; a failed ARP
+  probe is answered towards the controller instead of timing out; repeated per-poll HAL
+  and ARP debug messages are limited to one per minute and key. See the "r8" section of the
+  [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md).
 - **Dependency APKs** (the `reference-dependencies-*` artifact) are for
   reference only; do not install them over system libraries.
 
@@ -313,3 +325,10 @@ it does not write firmware).
     `Failed to parse Association Request frame` is gone, that Optimal Path does not steer
     when the log says `not steering ...: no valid current measurement`, and that an r7
     controller sends no unassociated-client queries to an r7 agent.
+11. (r8) With a client whose RSSI/PHY were valid, trigger an active measurement that fails
+    (for example a client that does not answer ARP): the controller log must show
+    `failed RSSI measurement ... ignored, stored measurements kept` and
+    `optimal_path_task` must still report the earlier PHY rate (not 0). Check
+    `not steering ...: no trusted measurement (current ... target ...)` when one AP has no
+    valid measurement, and that Ethernet-backhaul topologies log
+    `no usable measurement ... not repeating` once instead of repeating requests.

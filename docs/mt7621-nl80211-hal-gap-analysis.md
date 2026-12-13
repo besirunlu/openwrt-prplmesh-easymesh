@@ -165,3 +165,55 @@ measurement requests.
 * With roaming/band steering enabled (`client_roaming`, `band_steering`, default `1` in the
   shipped config) and clients without IPv4 addresses, automatic steering will rarely happen
   because the cross-AP measurement fails. This is the intended safe behaviour.
+
+## r8: measurement separation and validity
+
+Hardware feedback on r7: after a valid measurement (-54 dBm, 907.4 Mbps PHY) a failed active
+measurement arrived and `optimal_path_task` saw a PHY rate of zero.
+
+### Causes found in the source
+
+| # | Finding | Source |
+|---|---------|--------|
+| 1 | `Station::set_cross_rx_rssi()` stored every report unconditionally, including `rx_rssi=-127, rx_packets=-1`; the PHY rates `cross_{rx,tx}_phy_rate_100kb` were assigned directly from the report (`controller.cpp`, RX RSSI measurement response and notification), so a failed report replaced valid values with 0. | `db/station.cpp`, `controller.cpp` |
+| 2 | One storage for all measurements: active and passive values were indistinguishable except by the packet count of the last report. | `db/station.cpp` |
+| 3 | The r7 steering guard checked only the current AP; the target AP could be chosen on a value that later turned invalid. | `tasks/optimal_path_task.cpp` |
+| 4 | `BEACON_MEAS_UNSUPPORTED` is both the default and the result of an unanswered probe, so "unknown" and "unsupported" are the same state. | `db/db.cpp`, `tasks/association_handling_task.cpp` |
+| 5 | A failed ARP probe (no reply after the retries) sent only a "no response" notification; the controller waited for its timeout. A request for an AP that already reported a failure was repeated. | `monitor_rssi.cpp`, `optimal_path_task.cpp` |
+| 6 | Per-poll debug messages in the monitor HAL and ARP code were logged on every poll for every station. | `mon_wlan_hal_nl80211.cpp`, `monitor_rssi.cpp` |
+
+### What r8 does
+
+- Reports are classified (`failed` / `passive` / `active`). A failed report only increments a
+  failure counter. PHY rates are updated only from non-failed reports and only with non-zero
+  values, and carry a timestamp; a PHY rate older than 300 s counts as missing for PHY-based
+  steering.
+- Active and passive RSSI are kept in separate maps; reading returns the newer trusted one
+  (active wins a tie). The uplink RCPI of Associated STA Link Metrics (a real, driver-reported
+  value) is stored as the passive RSSI of the serving radio. Nothing is averaged or relabelled.
+- Automatic steering needs a trusted measurement on the current and the target AP.
+- An AP that explicitly reported a failed measurement is skipped instead of re-measured; the
+  task decides with the measurements that exist. Unanswered requests keep the previous bounded
+  retry (`DELAY_COUNT_LIMIT`).
+- An unanswered 802.11k probe keeps the conservative behavior (no beacon data is used) but is
+  logged as unconfirmed and stored separately from a known incapability.
+- The agent answers a failed ARP probe with a passive value (if the driver has a fresh one) or an
+  explicit failed response.
+- Per-poll debug messages are limited to once per minute and key, with a suppressed counter.
+
+### Protocol notes (not changed, not verified against the standard text)
+
+- An Associated STA Extended Link Metrics TLV with an empty metrics list is accepted by the
+  controller and logged ("No metrics provided"); the agent sends the TLV with only the STA MAC
+  (upstream behavior). Whether the specification requires omitting the TLV could not be
+  verified from the sources available here and is left unchanged.
+- For a client without an association frame the agent reports a failure in the Client
+  Capability Report (no frame is fabricated). Whether an Error Code TLV is mandatory in that
+  report could not be verified; no such TLV is added.
+
+### Risks
+
+- The PHY and RSSI of a client that is idle may only be refreshed by the periodic metrics; a
+  steering decision then waits for a fresh measurement instead of using old data.
+- Skipping re-measurement of failed APs means such APs are never chosen as steering targets until
+  a valid measurement arrives.

@@ -37,6 +37,9 @@ jobs:
       - name: Regression test, passive station metrics and steering safety
         run: bash tests/test-passive-metrics.sh
 
+      - name: Regression test, measurement separation and validity
+        run: bash tests/test-measurement-separation.sh
+
       - name: Check shell scripts
         run: shellcheck scripts/*.sh tests/*.sh
 

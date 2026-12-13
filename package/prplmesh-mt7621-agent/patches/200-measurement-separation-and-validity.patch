@@ -1,0 +1,718 @@
+--- a/common/beerocks/bwl/include/bwl/log_throttle.h
++++ b/common/beerocks/bwl/include/bwl/log_throttle.h
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef _BWL_LOG_THROTTLE_H_
++#define _BWL_LOG_THROTTLE_H_
++
++#include <chrono>
++#include <cstdint>
++#include <string>
++#include <unordered_map>
++
++namespace bwl {
++
++/**
++ * Rate limiter for messages that are produced on every poll (for example once per second and per
++ * station). A key (message kind + object) is allowed to log once per interval; the number of
++ * suppressed occurrences is reported with the next allowed message, so nothing is hidden silently.
++ */
++class LogThrottle {
++public:
++    explicit LogThrottle(std::chrono::milliseconds interval = std::chrono::seconds(60))
++        : m_interval(interval)
++    {
++    }
++
++    /**
++     * @param key        identifies the message and the object it is about
++     * @param now        current time (injectable for tests)
++     * @param suppressed set to the number of occurrences suppressed since the last allowed one
++     * @return true if the message should be logged now
++     */
++    bool allow(const std::string &key, std::chrono::steady_clock::time_point now,
++               uint32_t &suppressed)
++    {
++        auto it = m_state.find(key);
++        if (it == m_state.end()) {
++            m_state[key] = {now, 0};
++            suppressed   = 0;
++            return true;
++        }
++        if (now - it->second.last < m_interval) {
++            it->second.suppressed++;
++            return false;
++        }
++        suppressed          = it->second.suppressed;
++        it->second.last       = now;
++        it->second.suppressed = 0;
++        return true;
++    }
++
++    bool allow(const std::string &key, uint32_t &suppressed)
++    {
++        return allow(key, std::chrono::steady_clock::now(), suppressed);
++    }
++
++private:
++    struct sState {
++        std::chrono::steady_clock::time_point last;
++        uint32_t suppressed = 0;
++    };
++    std::chrono::milliseconds m_interval;
++    std::unordered_map<std::string, sState> m_state;
++};
++
++} // namespace bwl
++
++#endif // _BWL_LOG_THROTTLE_H_
+--- a/common/beerocks/bwl/nl80211/mon_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/mon_wlan_hal_nl80211.cpp
+@@ -12,6 +12,7 @@
+ #include <bcl/network/network_utils.h>
+ #include "sta_measurement.h"
+ #include <bwl/key_value_parser.h>
++#include <bwl/log_throttle.h>
+ 
+ #include <easylogging++.h>
+ 
+@@ -28,6 +29,16 @@
+ #include <netlink/msg.h>
+ #include <netlink/netlink.h>
+ 
++namespace {
++// Per-poll diagnostics are logged at most once per minute and key; the number of suppressed
++// occurrences is reported with the next message.
++bwl::LogThrottle &poll_log_throttle()
++{
++    static bwl::LogThrottle throttle(std::chrono::seconds(60));
++    return throttle;
++}
++} // namespace
++
+ namespace bwl {
+ namespace nl80211 {
+ 
+@@ -127,7 +138,11 @@
+             break;
+         }
+     } else {
+-        LOG(DEBUG) << "No survey information for " << get_iface_name();
++        uint32_t suppressed = 0;
++        if (poll_log_throttle().allow("survey:" + get_iface_name(), suppressed)) {
++            LOG(DEBUG) << "No survey information for " << get_iface_name() << " (+" << suppressed
++                       << " suppressed)";
++        }
+     }
+ 
+     return true;
+@@ -271,7 +286,11 @@
+                         sta_stats.rx_rssi_watt_samples_cnt++;
+                     }
+                 } else {
+-                    LOG(DEBUG) << "No valid signal for " << sta_mac << " on " << vap_iface_name;
++                    uint32_t suppressed = 0;
++                    if (poll_log_throttle().allow("nosignal:" + sta_mac, suppressed)) {
++                        LOG(DEBUG) << "No valid signal for " << sta_mac << " on " << vap_iface_name
++                                   << " (+" << suppressed << " suppressed)";
++                    }
+                 }
+             }
+ 
+@@ -391,13 +410,17 @@
+         return false;
+     }
+ 
+-    LOG(DEBUG) << "STA " << sta_mac << " on " << vap_iface_name
+-               << ": signal_valid=" << int(sta_stats.signal_valid)
+-               << " current=" << int(sta_stats.signal_current)
+-               << " inactive_ms=" << sta_stats.inactive_time_ms
+-               << " tx_rate_100kb=" << sta_stats.tx_phy_rate_100kb
+-               << " rx_rate_100kb=" << sta_stats.rx_phy_rate_100kb
+-               << " tx_bytes=" << sta_stats.tx_bytes_cnt << " rx_bytes=" << sta_stats.rx_bytes_cnt;
++    uint32_t suppressed = 0;
++    if (poll_log_throttle().allow("stats:" + sta_mac, suppressed)) {
++        LOG(DEBUG) << "STA " << sta_mac << " on " << vap_iface_name
++                   << ": signal_valid=" << int(sta_stats.signal_valid)
++                   << " current=" << int(sta_stats.signal_current)
++                   << " inactive_ms=" << sta_stats.inactive_time_ms
++                   << " tx_rate_100kb=" << sta_stats.tx_phy_rate_100kb
++                   << " rx_rate_100kb=" << sta_stats.rx_phy_rate_100kb
++                   << " tx_bytes=" << sta_stats.tx_bytes_cnt << " rx_bytes=" << sta_stats.rx_bytes_cnt
++                   << " (+" << suppressed << " suppressed)";
++    }
+ 
+     return true;
+ }
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor_rssi.cpp
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor_rssi.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "monitor_rssi.h"
+ #include "passive_measurement.h"
++#include <bwl/log_throttle.h>
+ 
+ #include <bcl/network/network_utils.h>
+ #include <easylogging++.h>
+@@ -15,6 +16,14 @@
+ #include <beerocks/tlvf/beerocks_message.h>
+ #include <beerocks/tlvf/beerocks_message_monitor.h>
+ 
++namespace {
++bwl::LogThrottle &arp_log_throttle()
++{
++    static bwl::LogThrottle throttle(std::chrono::seconds(60));
++    return throttle;
++}
++} // namespace
++
+ using namespace beerocks;
+ using namespace net;
+ using namespace son;
+@@ -320,6 +329,12 @@
+ 
+                     LOG(INFO) << "arp_recv_count == 0, max arp retry no recv, send > "
+                                  "NO_ACTIVITY_NOTIFICATION";
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++                    // The controller waits for an answer to each request: report the outcome of
++                    // the failed active probe (passive value if the driver has a fresh one,
++                    // otherwise an explicit failure) instead of leaving it to its timeout.
++                    send_passive_or_failed_response(sta_mac, sta_node, true);
++#endif
+                     sta_node->clear_rx_rssi_request_id_list();
+                 } else {
+                     send_rssi_measurement_response(sta_mac, sta_node);
+@@ -359,7 +374,11 @@
+ 
+             auto sta_ipv4 = sta_node->get_ipv4();
+             if (sta_ipv4.empty() || sta_ipv4 == network_utils::ZERO_IP_STRING) {
+-                LOG(DEBUG) << "Sta " << sta_mac << " IP is missing, looking at the ARP Table";
++                uint32_t ip_suppressed = 0;
++                if (arp_log_throttle().allow("noip:" + sta_mac, ip_suppressed)) {
++                    LOG(DEBUG) << "Sta " << sta_mac << " IP is missing, looking at the ARP Table (+"
++                               << ip_suppressed << " suppressed)";
++                }
+                 auto arp_table = network_utils::get_arp_table();
+                 if (arp_table) {
+                     auto arp_entry_it = arp_table->find(sta_mac);
+@@ -384,7 +403,12 @@
+                                         tlvf::mac_from_string(arp_dst_mac),
+                                         tlvf::mac_from_string(arp_iface_mac), 6, arp_socket);
+             } else {
+-                LOG(DEBUG) << "state: SEND_ARP -> IDLE, skip sending arp to the client with no ip";
++                uint32_t skip_suppressed = 0;
++                if (arp_log_throttle().allow("skiparp:" + sta_mac, skip_suppressed)) {
++                    LOG(DEBUG) << "state: SEND_ARP -> IDLE, skip sending arp to the client with no "
++                                  "ip (+"
++                               << skip_suppressed << " suppressed)";
++                }
+                 sta_node->set_arp_state(monitor_sta_node::IDLE);
+             }
+         }
+--- a/controller/src/beerocks/master/db/station.cpp
++++ b/controller/src/beerocks/master/db/station.cpp
+@@ -113,34 +113,82 @@
+     }
+ }
+ 
++namespace {
++int64_t age_ms_since(const std::chrono::steady_clock::time_point &t)
++{
++    return std::chrono::duration_cast<std::chrono::milliseconds>(
++               std::chrono::steady_clock::now() - t)
++        .count();
++}
++} // namespace
++
+ bool Station::get_cross_rx_rssi(const std::string &ap_mac_, int8_t &rssi, int8_t &packets)
+ {
+-    auto it = m_cross_rx_rssi.find(ap_mac_);
+-    if (it == m_cross_rx_rssi.end()) {
+-        rssi    = beerocks::RSSI_INVALID;
+-        packets = -1;
++    rssi    = beerocks::RSSI_INVALID;
++    packets = -1;
++
++    auto active  = m_cross_rx_rssi.find(ap_mac_);
++    auto passive = m_passive_rx_rssi.find(ap_mac_);
++
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++    namespace meas = prplmesh::controller::measurement;
++    // Active and passive values are separate; the newer trusted one is used. Invalid or stale
++    // values are not measurements: callers must not decide on them.
++    int64_t active_age = -1, passive_age = -1;
++    bool active_trusted = false, passive_trusted = false;
++    if (active != m_cross_rx_rssi.end()) {
++        active_age     = age_ms_since(active->second->timestamp);
++        active_trusted = meas::is_trusted_rssi(active->second->rssi, active_age);
++    }
++    if (passive != m_passive_rx_rssi.end()) {
++        passive_age     = age_ms_since(passive->second->timestamp);
++        passive_trusted = meas::is_trusted_rssi(passive->second->rssi, passive_age);
++    }
++    switch (meas::select_rssi_source(active_trusted, active_age, passive_trusted, passive_age)) {
++    case 1:
++        rssi    = active->second->rssi;
++        packets = active->second->packets;
++        return true;
++    case 2:
++        rssi    = passive->second->rssi;
++        packets = 0;
++        return true;
++    default:
++        LOG(DEBUG) << "no trusted RSSI measurement of " << mac << " on " << ap_mac_;
+         return false;
+     }
+-    rssi    = it->second->rssi;
+-    packets = it->second->packets;
+-#ifdef PRPLMESH_STOCK_OPENWRT_UCI
+-    // An invalid or stale measurement is not a measurement: callers must not decide on it.
+-    const auto age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+-                            std::chrono::steady_clock::now() - it->second->timestamp)
+-                            .count();
+-    if (!prplmesh::controller::measurement::is_trusted_rssi(rssi, age_ms)) {
+-        LOG(DEBUG) << "ignoring untrusted RSSI measurement of " << mac << " on " << ap_mac_
+-                   << ": rssi=" << int(rssi) << " packets=" << int(packets) << " age_ms=" << age_ms;
+-        rssi    = beerocks::RSSI_INVALID;
+-        packets = -1;
++#else
++    if (active == m_cross_rx_rssi.end()) {
+         return false;
+     }
+-#endif
++    rssi    = active->second->rssi;
++    packets = active->second->packets;
+     return true;
++#endif
+ }
+ 
+ void Station::set_cross_rx_rssi(const std::string &ap_mac_, int8_t rssi, int8_t packets)
+ {
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++    namespace meas = prplmesh::controller::measurement;
++    switch (meas::classify_rssi_report(rssi, packets)) {
++    case meas::eRssiReportKind::FAILED: {
++        // A failed or busy measurement is not evidence about the client: keep what is stored.
++        const auto failures = ++m_cross_rx_failures[ap_mac_];
++        LOG(DEBUG) << "failed RSSI measurement of " << mac << " on " << ap_mac_
++                   << " (rssi=" << int(rssi) << " packets=" << int(packets)
++                   << ") ignored, stored measurements kept; failures=" << failures;
++        return;
++    }
++    case meas::eRssiReportKind::PASSIVE:
++        m_cross_rx_failures[ap_mac_] = 0;
++        set_passive_rx_rssi(ap_mac_, rssi);
++        return;
++    case meas::eRssiReportKind::ACTIVE:
++        m_cross_rx_failures[ap_mac_] = 0;
++        break;
++    }
++#endif
+     auto it = m_cross_rx_rssi.find(ap_mac_);
+     if (it == m_cross_rx_rssi.end()) {
+         std::shared_ptr<rssi_measurement> m =
+@@ -153,9 +201,64 @@
+     }
+ }
+ 
++void Station::set_passive_rx_rssi(const std::string &ap_mac_, int8_t rssi)
++{
++    if (!prplmesh::controller::measurement::is_valid_rssi_dbm(rssi)) {
++        return;
++    }
++    auto it = m_passive_rx_rssi.find(ap_mac_);
++    if (it == m_passive_rx_rssi.end()) {
++        m_passive_rx_rssi.insert(
++            std::make_pair(ap_mac_, std::make_shared<rssi_measurement>(ap_mac_, rssi, 0)));
++    } else {
++        it->second->rssi      = rssi;
++        it->second->packets   = 0;
++        it->second->timestamp = std::chrono::steady_clock::now();
++    }
++}
++
++bool Station::update_cross_phy_rates(int8_t rssi, int8_t rx_packets, uint16_t rx_phy_rate_100kb,
++                                     uint16_t tx_phy_rate_100kb)
++{
++    namespace meas = prplmesh::controller::measurement;
++    const auto kind = meas::classify_rssi_report(rssi, rx_packets);
++    bool updated    = false;
++    if (meas::may_update_phy_rate(kind, rx_phy_rate_100kb)) {
++        cross_rx_phy_rate_100kb = rx_phy_rate_100kb;
++        updated                 = true;
++    }
++    if (meas::may_update_phy_rate(kind, tx_phy_rate_100kb)) {
++        cross_tx_phy_rate_100kb = tx_phy_rate_100kb;
++        updated                 = true;
++    }
++    if (updated) {
++        cross_phy_rate_time  = std::chrono::steady_clock::now();
++        cross_phy_rate_valid = true;
++    } else {
++        LOG(DEBUG) << "PHY rates of " << mac << " not updated (rssi=" << int(rssi)
++                   << " packets=" << int(rx_packets) << " rx=" << rx_phy_rate_100kb
++                   << " tx=" << tx_phy_rate_100kb << "), kept rx=" << cross_rx_phy_rate_100kb
++                   << " tx=" << cross_tx_phy_rate_100kb;
++    }
++    return updated;
++}
++
++int64_t Station::get_cross_phy_rate_age_ms() const
++{
++    return cross_phy_rate_valid ? age_ms_since(cross_phy_rate_time) : -1;
++}
++
++uint32_t Station::get_cross_rx_failure_count(const std::string &ap_mac_) const
++{
++    auto it = m_cross_rx_failures.find(ap_mac_);
++    return it == m_cross_rx_failures.end() ? 0 : it->second;
++}
++
+ void Station::clear_cross_rssi()
+ {
+     m_cross_rx_rssi.clear();
++    m_passive_rx_rssi.clear();
++    m_cross_rx_failures.clear();
+     m_beacon_measurements.clear();
+ }
+ 
+--- a/controller/src/beerocks/master/db/station.h
++++ b/controller/src/beerocks/master/db/station.h
+@@ -75,6 +75,11 @@
+ 
+     uint16_t cross_rx_phy_rate_100kb   = 0;
+     uint16_t cross_tx_phy_rate_100kb   = 0;
++    /**< set when cross_{rx,tx}_phy_rate_100kb were last updated from a valid measurement */
++    std::chrono::steady_clock::time_point cross_phy_rate_time;
++    bool cross_phy_rate_valid = false;
++    /**< 11k beacon measurement probe went unanswered: capability is unconfirmed, not "unsupported" */
++    bool beacon_measurement_probe_unanswered = false;
+     double cross_estimated_rx_phy_rate = 0.0;
+     double cross_estimated_tx_phy_rate = 0.0;
+     bool supports_24ghz                = true;
+@@ -174,6 +179,22 @@
+     void set_beacon_measurement(const std::string &ap_mac_, uint8_t rcpi, uint8_t rsni);
+     bool get_cross_rx_rssi(const std::string &ap_mac_, int8_t &rssi, int8_t &rx_packets);
+     void set_cross_rx_rssi(const std::string &ap_mac_, int8_t rssi, int8_t rx_packets);
++    /**
++     * Stores a driver/agent reported (passive) RSSI of the client on an AP. Passive and active
++     * measurements are kept apart; get_cross_rx_rssi() picks the newer trusted one.
++     */
++    void set_passive_rx_rssi(const std::string &ap_mac_, int8_t rssi);
++    /**
++     * Updates the PHY rates of the client from an RSSI report. Reports without a valid RSSI
++     * measurement and rates of zero never change the stored rates.
++     * @return true if the stored rates were updated
++     */
++    bool update_cross_phy_rates(int8_t rssi, int8_t rx_packets, uint16_t rx_phy_rate_100kb,
++                                uint16_t tx_phy_rate_100kb);
++    /** Age of the stored PHY rates in milliseconds, -1 if none was ever stored. */
++    int64_t get_cross_phy_rate_age_ms() const;
++    /** Number of failed RSSI reports for this AP since its last valid one (diagnostics, retries). */
++    uint32_t get_cross_rx_failure_count(const std::string &ap_mac_) const;
+     void clear_cross_rssi();
+     void set_bss(std::shared_ptr<Agent::sRadio::sBss> bss);
+     std::shared_ptr<Agent::sRadio::sBss> get_bss();
+@@ -227,6 +248,10 @@
+ 
+     class rssi_measurement;
+     std::unordered_map<std::string, std::shared_ptr<rssi_measurement>> m_cross_rx_rssi;
++    /** passive (driver-reported) RSSI per AP, never mixed with the active measurements above */
++    std::unordered_map<std::string, std::shared_ptr<rssi_measurement>> m_passive_rx_rssi;
++    /** failed RSSI reports per AP since the last valid one */
++    std::unordered_map<std::string, uint32_t> m_cross_rx_failures;
+     std::weak_ptr<Agent::sRadio::sBss> m_bss;
+     std::weak_ptr<Agent::sRadio::sBss> m_previous_bss;
+     std::weak_ptr<Agent::sEthSwitch> m_eth_switch;
+--- a/controller/src/beerocks/master/db/measurement_validity.h
++++ b/controller/src/beerocks/master/db/measurement_validity.h
+@@ -58,6 +58,79 @@
+     return prefer_signal_strength || current_phy_rate_100kb > 0;
+ }
+ 
++/** How an RX RSSI report received from an agent has to be treated. */
++enum class eRssiReportKind {
++    FAILED,  /**< no usable measurement: invalid RSSI or negative packet count (failed/busy) */
++    PASSIVE, /**< driver-reported value, no active probing (packet count 0) */
++    ACTIVE   /**< RSSI computed from probe packets received by the AP (packet count > 0) */
++};
++
++/**
++ * Classifies an RSSI measurement response/notification. A report that is FAILED must never
++ * replace stored values: the data stored before it may be valid, and a failed probe is no
++ * evidence that the earlier value was wrong.
++ */
++inline eRssiReportKind classify_rssi_report(int rssi_dbm, int rx_packets)
++{
++    if (!is_valid_rssi_dbm(rssi_dbm) || rx_packets < 0) {
++        return eRssiReportKind::FAILED;
++    }
++    return rx_packets == 0 ? eRssiReportKind::PASSIVE : eRssiReportKind::ACTIVE;
++}
++
++/** A PHY rate of zero means "not reported", it is never a measured rate. */
++inline bool is_valid_phy_rate(uint32_t phy_rate_100kb) { return phy_rate_100kb > 0; }
++
++/** A PHY rate is only taken from a report that carried a valid RSSI measurement. */
++inline bool may_update_phy_rate(eRssiReportKind kind, uint32_t phy_rate_100kb)
++{
++    return kind != eRssiReportKind::FAILED && is_valid_phy_rate(phy_rate_100kb);
++}
++
++/**
++ * Selects between the stored active and passive RSSI of one AP: the newer trusted one wins, an
++ * active measurement wins a tie. The two are never merged or averaged.
++ * @return 1 for active, 2 for passive, 0 if neither is trusted
++ */
++inline int select_rssi_source(bool active_trusted, int64_t active_age_ms, bool passive_trusted,
++                              int64_t passive_age_ms)
++{
++    if (active_trusted && passive_trusted) {
++        return passive_age_ms < active_age_ms ? 2 : 1;
++    }
++    if (active_trusted) {
++        return 1;
++    }
++    return passive_trusted ? 2 : 0;
++}
++
++/** Converts a reported uplink RCPI to dBm; returns -127 for "not available"/out of range. */
++inline int rssi_dbm_from_rcpi(unsigned rcpi)
++{
++    if (rcpi > 220) { // 255 = not available, 221..254 reserved
++        return -127;
++    }
++    return int(rcpi) / 2 - 110;
++}
++
++/**
++ * Whether an automatic steering decision may be executed: the client's RSSI must be trusted on
++ * the current AP AND on the target AP (unless the steering is policy-forced).
++ */
++inline bool automatic_steering_allowed(bool force_steer, bool current_rssi_trusted,
++                                       bool target_rssi_trusted, bool prefer_signal_strength,
++                                       uint32_t current_phy_rate_100kb)
++{
++    if (force_steer) {
++        return true;
++    }
++    if (!target_rssi_trusted) {
++        return false;
++    }
++    return automatic_steering_allowed(false, current_rssi_trusted, prefer_signal_strength,
++                                      current_phy_rate_100kb);
++}
++
+ /**
+  * Whether unassociated STA link metrics may be requested from an agent. The agent has to
+  * advertise the capability (on the operating channel or also on other channels); an agent that
+--- a/controller/src/beerocks/master/controller.cpp
++++ b/controller/src/beerocks/master/controller.cpp
+@@ -2381,6 +2381,21 @@
+                       << bssid_info.bssid;
+             continue;
+         }
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++        {
++            // The uplink RCPI reported by the agent is a real, driver-reported (passive) signal
++            // measurement of the associated station: keep it as the passive RSSI of the serving
++            // radio so that a failed active measurement does not leave the controller blind.
++            const int rssi_dbm = prplmesh::controller::measurement::rssi_dbm_from_rcpi(
++                bssid_info.sta_measured_uplink_rcpi_dbm_enc);
++            auto sta           = database.get_station(sta_link_metric->sta_mac());
++            const auto radio   = database.get_bss_parent_radio(tlvf::mac_to_string(bssid_info.bssid));
++            if (sta && !radio.empty() &&
++                prplmesh::controller::measurement::is_valid_rssi_dbm(rssi_dbm)) {
++                sta->set_passive_rx_rssi(radio, int8_t(rssi_dbm));
++            }
++        }
++#endif
+         if (!database.dm_set_sta_link_metrics(sta_link_metric->sta_mac(),
+                                               bssid_info.downlink_estimated_mac_data_rate_mbps,
+                                               bssid_info.uplink_estimated_mac_data_rate_mbps,
+@@ -4082,8 +4097,11 @@
+         client->set_cross_rx_rssi(ap_mac, notification->params().rx_rssi,
+                                   notification->params().rx_packets);
+         if (is_parent) {
+-            client->cross_tx_phy_rate_100kb = notification->params().tx_phy_rate_100kb;
+-            client->cross_rx_phy_rate_100kb = notification->params().rx_phy_rate_100kb;
++            // Rates of a failed or invalid report (zero, -127 dBm) must not replace valid ones.
++            client->update_cross_phy_rates(
++                notification->params().rx_rssi, notification->params().rx_packets,
++                notification->params().rx_phy_rate_100kb,
++                notification->params().tx_phy_rate_100kb);
+         }
+ #ifdef FEATURE_PRE_ASSOCIATION_STEERING
+         if ((beerocks_header->id() == database.get_pre_association_steering_task_id())) {
+@@ -4133,8 +4151,10 @@
+ 
+             client->set_cross_rx_rssi(radio_mac_str, notification->params().rx_rssi,
+                                       notification->params().rx_packets);
+-            client->cross_tx_phy_rate_100kb = notification->params().tx_phy_rate_100kb;
+-            client->cross_rx_phy_rate_100kb = notification->params().rx_phy_rate_100kb;
++            client->update_cross_phy_rates(notification->params().rx_rssi,
++                                           notification->params().rx_packets,
++                                           notification->params().rx_phy_rate_100kb,
++                                           notification->params().tx_phy_rate_100kb);
+ 
+             /*
+                 * when a notification arrives, it means a large change in rx_rssi occurred (above the defined thershold)
+--- a/controller/src/beerocks/master/tasks/optimal_path_task.cpp
++++ b/controller/src/beerocks/master/tasks/optimal_path_task.cpp
+@@ -26,6 +26,37 @@
+ 
+ #define MAX_REQUEST_CYCLES 2
+ #define DELAY_COUNT_LIMIT 2
++
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++namespace {
++/**
++ * True if at least one cross AP explicitly reported a failed measurement and has no trusted value:
++ * repeating the same request would not change that, so the task decides with what it has (APs
++ * without a trusted measurement are never chosen as targets).
++ */
++bool explicit_measurement_failure(son::db &database, Station &station,
++                                  const std::set<std::string> &hostaps)
++{
++    int8_t rssi, packets;
++    for (const auto &hostap : hostaps) {
++        std::vector<std::string> keys = {hostap};
++        const auto sibling            = database.get_5ghz_sibling_bss(hostap);
++        if (!sibling.empty()) {
++            keys.push_back(sibling);
++        }
++        bool trusted = false, failed = false;
++        for (const auto &key : keys) {
++            trusted |= station.get_cross_rx_rssi(key, rssi, packets);
++            failed |= station.get_cross_rx_failure_count(key) > 0;
++        }
++        if (!trusted && failed) {
++            return true;
++        }
++    }
++    return false;
++}
++} // namespace
++#endif
+ #define DELTA_BURST_LIMIT 20
+ #define DEC_WINDOW_LIMIT 20
+ #define MAX_WINDOW_SIZE 200
+@@ -167,7 +198,15 @@
+             TASK_LOG(DEBUG) << "settings_client_11k_roaming is not enabled!";
+         }
+         if (database.get_sta_beacon_measurement_support_level(sta_mac) == BEACON_MEAS_UNSUPPORTED) {
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++            TASK_LOG(DEBUG) << "station " << sta_mac
++                            << (station->beacon_measurement_probe_unanswered
++                                    ? " 802.11k beacon measurement unconfirmed (probe unanswered)"
++                                    : " beacon measurement not available")
++                            << ", using RSSI only";
++#else
+             TASK_LOG(DEBUG) << "station " << sta_mac << " doesn't support beacon measurement!";
++#endif
+         }
+         //////////////////////
+ 
+@@ -1574,15 +1613,37 @@
+         {
+             // Safety: never steer on missing, stale or invalid measurements.
+             int8_t cur_rssi = beerocks::RSSI_INVALID, cur_packets = -1;
+-            const bool cur_trusted = station->get_cross_rx_rssi(current_hostap, cur_rssi, cur_packets);
++            const bool cur_trusted =
++                station->get_cross_rx_rssi(current_hostap, cur_rssi, cur_packets);
++
++            // The target AP needs a trusted measurement as well (the same radio, or for the
++            // backhaul-manager radio the 5 GHz sibling key the measurement was stored under).
++            const auto target_radio = database.get_bss_parent_radio(chosen_bssid);
++            int8_t tgt_rssi = beerocks::RSSI_INVALID, tgt_packets = -1;
++            bool target_trusted = !target_radio.empty() &&
++                                  station->get_cross_rx_rssi(target_radio, tgt_rssi, tgt_packets);
++            if (!target_trusted && !target_radio.empty()) {
++                const auto sibling = database.get_5ghz_sibling_bss(target_radio);
++                target_trusted =
++                    !sibling.empty() && station->get_cross_rx_rssi(sibling, tgt_rssi, tgt_packets);
++            }
++
++            // PHY rates older than the validity window are as good as missing.
++            const auto phy_age = station->get_cross_phy_rate_age_ms();
++            const uint32_t phy_rate_100kb =
++                (phy_age >= 0 && phy_age <= prplmesh::controller::measurement::kMaxMeasurementAgeMs)
++                    ? station->cross_rx_phy_rate_100kb
++                    : 0;
+             if (!prplmesh::controller::measurement::automatic_steering_allowed(
+-                    is_force_steer, cur_trusted,
++                    is_force_steer, cur_trusted, target_trusted,
+                     database.settings_client_optimal_path_roaming_prefer_signal_strength(),
+-                    station->cross_rx_phy_rate_100kb)) {
++                    phy_rate_100kb)) {
+                 TASK_LOG(WARNING) << "optimal_path_task: not steering " << sta_mac
+-                                  << ": no valid current measurement (rssi=" << int(cur_rssi)
+-                                  << ", phy_rate_100kb=" << int(station->cross_rx_phy_rate_100kb)
+-                                  << ")";
++                                  << ": no trusted measurement (current rssi=" << int(cur_rssi)
++                                  << " trusted=" << int(cur_trusted) << ", target " << chosen_bssid
++                                  << " rssi=" << int(tgt_rssi) << " trusted=" << int(target_trusted)
++                                  << ", phy_rate_100kb=" << phy_rate_100kb
++                                  << ", phy_age_ms=" << phy_age << ")";
+                 finish();
+                 return;
+             }
+@@ -1863,6 +1924,16 @@
+     } else if (is_delay_match_window(temp_cross_hostaps, current_hostap)) {
+         return true;
+     }
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++    {
++        auto station = database.get_station(tlvf::mac_from_string(sta_mac));
++        if (station && explicit_measurement_failure(database, *station, temp_cross_hostaps)) {
++            TASK_LOG(INFO) << "cross measurement failed on at least one AP for " << sta_mac
++                           << ", continuing with the measurements that are available";
++            return true;
++        }
++    }
++#endif
+     return false;
+ }
+ 
+@@ -1902,6 +1973,17 @@
+         if (is_backhaul_manager && database.is_sta_5ghz(tlvf::mac_from_string(sta_mac))) {
+             hostap_tmp = database.get_5ghz_sibling_bss(hostap);
+         }
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++        if (!hostap_tmp.empty() && !station->get_cross_rx_rssi(hostap_tmp, rx_rssi, rx_packets) &&
++            station->get_cross_rx_failure_count(hostap_tmp) > 0) {
++            // The agent answered that it could not measure: asking again right away is a
++            // needless repeat. This AP simply has no usable measurement.
++            TASK_LOG(INFO) << "no usable measurement of " << sta_mac << " on " << hostap_tmp
++                           << " (reported failed " << station->get_cross_rx_failure_count(hostap_tmp)
++                           << " time(s)), not repeating";
++            continue;
++        }
++#endif
+         if (hostap_tmp.empty() || !station->get_cross_rx_rssi(hostap_tmp, rx_rssi, rx_packets)) {
+             TASK_LOG(ERROR) << "can't get cross_rx_rssi for hostap =" << hostap_tmp;
+             return false;
+--- a/controller/src/beerocks/master/tasks/association_handling_task.cpp
++++ b/controller/src/beerocks/master/tasks/association_handling_task.cpp
+@@ -481,6 +481,16 @@
+                             << " as beacon measurement unsupported ";
+             database.set_sta_beacon_measurement_support_level(sta_mac,
+                                                               beerocks::BEACON_MEAS_UNSUPPORTED);
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++            // An unanswered probe does not prove the client lacks 802.11k: the nl80211 HAL cannot
++            // always issue the request. Keep the conservative behavior (no 11k steering data
++            // used) but do not record it as a known incapability.
++            if (auto sta = database.get_station(tlvf::mac_from_string(sta_mac))) {
++                sta->beacon_measurement_probe_unanswered = true;
++            }
++            TASK_LOG(INFO) << "802.11k beacon measurement of " << sta_mac
++                           << " unconfirmed (probe unanswered), not treated as unsupported";
++#endif
+             state = REQUEST_RSSI_MEASUREMENT_WAIT;
+         }
+         break;
