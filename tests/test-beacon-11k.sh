@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests for 802.11k beacon measurements and central roaming (patch 210).
+# Regression tests for 802.11k beacon measurements and central roaming (patches 210 and 220).
 #
 #  1. Host tests that compile the real parsing/matching headers from the patched source tree and
 #     replay hostapd event lines: REQ_BEACON replies, BEACON-REQ-TX-STATUS, BEACON-RESP-RX.
@@ -71,6 +71,10 @@ for variant in agent full; do
     fi
     has "$mon/beacon_pending.h" "report_channel_matches(" "channel matching"
     has "$mon/monitor.cpp" "resp.op_class = hal_report->op_class" "operating class not used for matching"
+    has "$mon/monitor.cpp" "pending.bss_width_mhz" "real BSS width not kept with the request"
+    has "$mon/monitor.cpp" "superseded by token" "repeated request not replacing the older one"
+    has "$ctl/tasks/optimal_path_task.cpp" "already_counted" "duplicate answers are counted twice"
+    has "$hal/ap_wlan_hal_nl80211.cpp" "derive_capabilities(" "hostapd client capabilities unused"
     has "$src/common/beerocks/bwl/shared/nl80211_client_impl.cpp" "noise_log_throttle" "survey noise log not limited"
     echo "OK: $variant patched-source assertions"
 done
@@ -79,6 +83,7 @@ src="$work/agent"
 cat >"$work/unit.cpp" <<'CPP'
 #include "beacon_pending.h"
 #include "beacon_report.h"
+#include "hostapd_sta_reply.h"
 #include "measurement_validity.h"
 #include <chrono>
 #include <cstdio>
@@ -191,15 +196,19 @@ int main()
         CHECK(t.match(resp, t0, out) == bp::eMatch::MATCHED && out.request_id == 1);
         CHECK(t.size() == 1);
     }
-    // token 0 and two requests for the same BSSID and channel: ambiguous
+    // a repeated request for the same BSSID and channel replaces the outstanding one, so token 0
+    // can never be ambiguous between them
     {
         bp::Table t;
-        t.add(pending(sta, "02:00:00:00:00:b1", 10, 36, 1, t0));
-        t.add(pending(sta, "02:00:00:00:00:b1", 11, 36, 2, t0));
+        CHECK(t.add(pending(sta, "02:00:00:00:00:b1", 10, 36, 1, t0)).empty());
+        const auto old = t.add(pending(sta, "02:00:00:00:00:b1", 11, 36, 2, t0));
+        CHECK(old.size() == 1 && old[0].request_id == 1 && t.size() == 1);
         bp::sPending out;
         bp::sResponse resp{sta, "02:00:00:00:00:b1", 0, 36};
-        CHECK(t.match(resp, t0, out) == bp::eMatch::TOKEN_ZERO_NOT_UNIQUE);
-        CHECK(t.size() == 2);
+        CHECK(t.match(resp, t0, out) == bp::eMatch::MATCHED && out.request_id == 2);
+        // another BSSID of the same station is not replaced
+        CHECK(t.add(pending(sta, "02:00:00:00:00:b2", 12, 36, 3, t0)).empty());
+        CHECK(t.add(pending(sta, "02:00:00:00:00:b2", 13, 40, 4, t0)).empty() && t.size() == 2);
     }
     // token 0 is never a wildcard: a request for any BSSID cannot be answered with token 0
     {
@@ -387,7 +396,7 @@ int main()
               out.request_id == 3);
         // R2 refused by the station's radio (no ack): it also quarantines later token-0 answers
         bp::sPending removed;
-        CHECK(t.on_tx_status(s0, 12, false, removed));
+        CHECK(t.on_tx_status(s0, 12, false, removed, t0 + std::chrono::seconds(10)));
         t.add(pending(s0, b0, 14, 116, 4, t0 + std::chrono::seconds(10)));
         CHECK(t.match(resp, t0 + std::chrono::seconds(11), out) ==
               bp::eMatch::TOKEN_ZERO_RECENTLY_CLOSED);
@@ -409,6 +418,164 @@ int main()
         CHECK(t.match(resp, t0 + std::chrono::seconds(2), out) == bp::eMatch::UNKNOWN_TOKEN);
         resp.token = 12;
         CHECK(t.match(resp, t0 + std::chrono::seconds(2), out) == bp::eMatch::MATCHED);
+    }
+
+    // ---- r10 hardware capture of AP2: token 15 requested for primary channel 116 of an 80 MHz
+    // BSS (radio operating class 128), the client answers token 0, class 121 (20 MHz class)
+    // together with channel 122, the center channel of the 80 MHz block ----
+    {
+        const char *sta2 = "02:11:5b:60:84:6f";
+        const char *bss2 = "d4:1a:d1:14:59:4a";
+        const std::string rep = "797a304b22b101000000330000c61fd41ad114594a0000000000";
+        sReport hw;
+        CHECK(parse_report(rep, hw));
+        CHECK(hw.op_class == 121 && hw.channel == 122);
+        CHECK(hw.rcpi == 198 && hw.rcpi_valid() && hw.rsni == 31);
+        CHECK(hw.bssid[0] == 0xd4 && hw.bssid[5] == 0x4a);
+        bp::sResponse resp;
+        resp.sta_mac  = sta2;
+        resp.bssid    = bss2;
+        resp.token    = 0;
+        resp.channel  = hw.channel;
+        resp.op_class = hw.op_class;
+        bp::sPending out, removed;
+
+        // the real width of the BSS is known (radio class 128 = 80 MHz): matches
+        bp::Table t;
+        bp::sPending p = pending(sta2, bss2, 15, 116, 5, t0);
+        p.bss_width_mhz = bp::op_class_width_mhz(128);
+        CHECK(p.bss_width_mhz == 80);
+        t.add(p);
+        CHECK(t.on_tx_status(sta2, 15, true, removed, t0));
+        CHECK(t.match(resp, t0 + std::chrono::milliseconds(400), out) == bp::eMatch::MATCHED &&
+              out.request_id == 5);
+        // the same report again is a duplicate of a finished request
+        CHECK(t.match(resp, t0 + std::chrono::milliseconds(500), out) ==
+              bp::eMatch::NO_PENDING_REQUEST);
+
+        // the general check is not relaxed: without the known BSS width a 20 MHz class does not
+        // explain the center channel
+        bp::Table unknown;
+        unknown.add(pending(sta2, bss2, 15, 116, 5, t0));
+        CHECK(unknown.match(resp, t0, out) == bp::eMatch::CHANNEL_MISMATCH);
+        // a narrower BSS (40 MHz block centre is 118) or another block does not match either
+        bp::Table narrow;
+        bp::sPending p40 = pending(sta2, bss2, 15, 116, 5, t0);
+        p40.bss_width_mhz = 40;
+        narrow.add(p40);
+        CHECK(narrow.match(resp, t0, out) == bp::eMatch::CHANNEL_MISMATCH);
+        bp::Table wide;
+        wide.add(p);
+        bp::sResponse other_block = resp;
+        other_block.channel       = 106; // center of the 80 MHz block of channel 100
+        CHECK(wide.match(other_block, t0, out) == bp::eMatch::CHANNEL_MISMATCH);
+        other_block.channel  = 118; // a 40 MHz class naming the 40 MHz block inside the 80 MHz BSS
+        other_block.op_class = 116;
+        CHECK(wide.match(other_block, t0, out) == bp::eMatch::MATCHED);
+    }
+    CHECK(bp::report_channel_matches(116, 121, 122, 80));
+    CHECK(bp::report_channel_matches(116, 128, 122, 80));
+    CHECK(bp::report_channel_matches(116, 121, 116, 80));
+    CHECK(!bp::report_channel_matches(116, 121, 122, 0));
+    CHECK(!bp::report_channel_matches(116, 121, 122, 40));
+    CHECK(!bp::report_channel_matches(116, 128, 122, 40)); // never a block wider than the BSS
+    CHECK(!bp::report_channel_matches(116, 121, 106, 80));
+    CHECK(!bp::report_channel_matches(116, 121, 120, 80)); // not a center of any block of 116
+    CHECK(bp::report_channel_matches(36, 115, 42, 80) && bp::report_channel_matches(149, 125, 155, 80));
+
+    // ---- request lifecycle: the controller asks again after about 3.5 s ----
+    {
+        const char *s0 = "02:11:5b:60:84:6f";
+        const char *b0 = "d4:1a:d1:14:59:4a";
+        bp::sResponse resp;
+        resp.sta_mac  = s0;
+        resp.bssid    = b0;
+        resp.channel  = 122;
+        resp.op_class = 121;
+        bp::sPending out;
+        bp::sPending w = pending(s0, b0, 15, 116, 1, t0);
+        w.bss_width_mhz = 80;
+
+        // a request that is not answered ends before the controller's repetition
+        bp::Table t;
+        t.add(w);
+        CHECK(t.expire(t0 + std::chrono::milliseconds(2900)).empty());
+        CHECK(t.expire(t0 + std::chrono::milliseconds(3000)).size() == 1 && t.size() == 0);
+
+        // the repetition replaces an outstanding older request; its answer is not matched twice
+        bp::Table r;
+        r.add(w);
+        bp::sPending w2 = pending(s0, b0, 16, 116, 2, t0 + std::chrono::milliseconds(2500));
+        w2.bss_width_mhz = 80;
+        CHECK(r.add(w2).size() == 1 && r.size() == 1);
+        CHECK(r.match(resp, t0 + std::chrono::milliseconds(2800), out) == bp::eMatch::MATCHED &&
+              out.request_id == 2);
+        CHECK(r.match(resp, t0 + std::chrono::milliseconds(2900), out) ==
+              bp::eMatch::NO_PENDING_REQUEST);
+        // a late duplicate does not match a third request of the same BSS soon afterwards
+        bp::sPending w3 = pending(s0, b0, 17, 116, 3, t0 + std::chrono::milliseconds(3200));
+        w3.bss_width_mhz = 80;
+        r.add(w3);
+        CHECK(r.match(resp, t0 + std::chrono::milliseconds(3400), out) ==
+              bp::eMatch::TOKEN_ZERO_RECENTLY_CLOSED);
+    }
+
+    // ---- client capabilities that hostapd reports in "STA <mac>" ----
+    {
+        // synthetic reply of a 2x2 HE client in the 5 GHz band (no association frame needed)
+        const std::string reply =
+            "02:11:5b:60:84:6f\nflags=[AUTH][ASSOC][AUTHORIZED][WMM][HT][VHT][HE]\naid=1\n"
+            "capability=0x1511\nconnected_time=40\n"
+            "he_capab=0100000000000400000000000000000000faff" "faff\n"
+            "vht_caps_info=0x0f8259b2\nvht_capab=b259820ffaff0000faff0000\n"
+            "ht_caps_info=0x00ef\next_capab=0400480000000040\n";
+        bwl::nl80211::sHostapdStaReply sta;
+        CHECK(bwl::nl80211::parse_hostapd_sta_reply(reply, sta));
+        CHECK(sta.ht_caps_info == 0xef && sta.vht_caps_info == 0x0f8259b2LL);
+        CHECK(sta.vht_capab.size() == 12 && sta.he_capab.size() == 21);
+        const auto c = bwl::nl80211::derive_capabilities(sta);
+        CHECK(c.ht && c.vht && c.he);
+        CHECK(c.ht_bw == 2 && c.ht_sm_power_save == 3 && c.ht_low_bw_short_gi == 1 &&
+              c.ht_high_bw_short_gi == 1);
+        CHECK(c.vht_bw == 3 && c.vht_low_bw_short_gi == 1 && c.vht_high_bw_short_gi == 0);
+        CHECK(c.vht_su_beamformer == 1 && c.vht_mu_beamformer == 0);
+        CHECK(c.vht_ss == 2 && c.vht_mcs == 9);
+        CHECK(c.he_bw == 3 && c.he_ss == 2 && c.he_mcs == 11);
+
+        // an HT-only client: bandwidth and guard interval are known, streams are NOT invented
+        bwl::nl80211::sHostapdStaReply ht;
+        CHECK(bwl::nl80211::parse_hostapd_sta_reply(
+            "02:11:5b:60:84:70\nflags=[AUTH][ASSOC][HT]\ncapability=0x0431\nht_caps_info=0x016e\n",
+            ht));
+        const auto h = bwl::nl80211::derive_capabilities(ht);
+        CHECK(h.ht && !h.vht && !h.he && h.ht_bw == 2 && h.vht_ss == 0 && h.he_ss == 0);
+        // nothing reported: nothing derived (unknown is not "not supported")
+        bwl::nl80211::sHostapdStaReply none;
+        CHECK(bwl::nl80211::parse_hostapd_sta_reply("02:11:5b:60:84:71\nflags=[AUTH][ASSOC]\n",
+                                                    none));
+        const auto n = bwl::nl80211::derive_capabilities(none);
+        CHECK(!n.ht && !n.vht && !n.he && n.vht_bw == 0 && n.he_bw == 0 && n.ht_bw == 0);
+        // truncated or malformed capability fields are ignored
+        bwl::nl80211::sHostapdStaReply bad;
+        CHECK(bwl::nl80211::parse_hostapd_sta_reply(
+            "02:11:5b:60:84:72\nvht_capab=b25982\nhe_capab=0102\nht_caps_info=zz\n", bad));
+        const auto b = bwl::nl80211::derive_capabilities(bad);
+        CHECK(!b.ht && !b.vht && !b.he);
+        // 160 MHz and the reserved width value of VHT
+        bwl::nl80211::sHostapdStaReply w160;
+        CHECK(bwl::nl80211::parse_hostapd_sta_reply(
+            "02:11:5b:60:84:73\nvht_caps_info=0x00000004\n", w160));
+        CHECK(bwl::nl80211::derive_capabilities(w160).vht_bw == 5);
+        bwl::nl80211::sHostapdStaReply rsv;
+        CHECK(bwl::nl80211::parse_hostapd_sta_reply(
+            "02:11:5b:60:84:74\nvht_caps_info=0x0000000c\n", rsv));
+        CHECK(bwl::nl80211::derive_capabilities(rsv).vht_bw == 0);
+        // 1 stream, MCS 0-8 only
+        bwl::nl80211::sHostapdStaReply one;
+        CHECK(bwl::nl80211::parse_hostapd_sta_reply(
+            "02:11:5b:60:84:75\nvht_capab=00000000fdff0000fdff0000\n", one));
+        const auto o = bwl::nl80211::derive_capabilities(one);
+        CHECK(o.vht_ss == 1 && o.vht_mcs == 8);
     }
 
     // ---- request: operating class, little-endian fields, hostapd command body ----

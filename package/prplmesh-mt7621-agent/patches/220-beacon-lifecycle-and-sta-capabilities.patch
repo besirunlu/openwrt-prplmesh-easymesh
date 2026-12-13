@@ -1,0 +1,473 @@
+--- a/agent/src/beerocks/fronthaul_manager/monitor/beacon_pending.h
++++ b/agent/src/beerocks/fronthaul_manager/monitor/beacon_pending.h
+@@ -30,12 +30,22 @@
+ constexpr int kTokenUnknown  = -1;
+ constexpr uint8_t kAnyChannel = 255;
+ 
++/**
++ * How long a request waits for its report. The controller's own wait for the answer is 3 s in the
++ * association handling flow (and it asks again afterwards), so the monitor lets a request end
++ * before that: a request that is still outstanding never overlaps with its own repetition.
++ */
++constexpr std::chrono::milliseconds kRequestLifetime{3000};
++
+ /** A beacon request that was accepted by hostapd and waits for the station's report. */
+ struct sPending {
+     std::string sta_mac;
+     std::string bssid; // requested BSSID, lower case; empty or wildcard = any
+     int token = kTokenUnknown;
+     uint8_t channel         = 0; // requested (primary) channel, 255 = AP channel report
++    // Real channel width in MHz of the requested BSS when it is known to be wider than 20 MHz
++    // (taken from the operating class of the radio the controller asked for), 0 = not known.
++    int bss_width_mhz = 0;
+     int request_id          = 0; // id of the controller request to answer
+     int remaining_reports   = 1;
+     bool acknowledged       = false;
+@@ -121,13 +131,21 @@
+ 
+ /**
+  * Whether a report that names (operating class, channel) was taken on the channel that was
+- * requested (given by its primary channel). A report either repeats the primary channel or, in a
+- * wide operating class, names the center channel of the block that contains it (for example class
+- * 128, channel 122 for primary channel 116). The width comes from the report's own operating
+- * class; a channel that is neither the primary nor that block's center does not match.
++ * requested (given by its primary channel). A report either repeats the primary channel or, for a
++ * wide channel, names the center channel of the block that contains it (for example channel 122
++ * for primary channel 116 of an 80 MHz BSS).
++ *
++ * Which block widths are acceptable:
++ *  - width of the BSS not known (bss_width_mhz == 0): only the width of the report's own
++ *    operating class
++ *  - width of the BSS known (wider than 20 MHz): that width, whatever operating class the
++ *    station names (stations report the 20 MHz class together with the center channel of the
++ *    wide channel); a narrower class of the report is accepted too, but never a block wider than
++ *    the BSS
++ * A channel that is neither the primary nor the center of such a block does not match.
+  */
+ inline bool report_channel_matches(uint8_t requested_primary, uint8_t reported_op_class,
+-                                   uint8_t reported_channel)
++                                   uint8_t reported_channel, int bss_width_mhz = 0)
+ {
+     if (requested_primary == kAnyChannel) {
+         return true;
+@@ -135,15 +153,21 @@
+     if (reported_channel == requested_primary) {
+         return true;
+     }
+-    const int width = op_class_width_mhz(reported_op_class);
+-    if (width == 20) {
+-        return false;
+-    }
+-    if (requested_primary <= 14) { // 2.4 GHz 40 MHz: the center is two channels away
+-        return width == 40 &&
+-               (reported_channel == requested_primary + 2 || reported_channel + 2 == requested_primary);
++    const int class_width = op_class_width_mhz(reported_op_class);
++    auto block_matches    = [&](int width) {
++        if (width <= 20) {
++            return false;
++        }
++        if (requested_primary <= 14) { // 2.4 GHz 40 MHz: the center is two channels away
++            return width == 40 && (reported_channel == requested_primary + 2 ||
++                                   reported_channel + 2 == requested_primary);
++        }
++        return block_center_channel(requested_primary, width) == reported_channel;
++    };
++    if (bss_width_mhz > 20) {
++        return block_matches(bss_width_mhz) || (class_width <= bss_width_mhz && block_matches(class_width));
+     }
+-    return block_center_channel(requested_primary, width) == reported_channel;
++    return block_matches(class_width);
+ }
+ 
+ /** The all-ones BSSID asks for reports of any BSS. */
+@@ -176,13 +200,33 @@
+  */
+ class Table {
+ public:
+-    explicit Table(std::chrono::milliseconds timeout = std::chrono::milliseconds(5000),
++    explicit Table(std::chrono::milliseconds timeout = kRequestLifetime,
+                    std::chrono::milliseconds quarantine = std::chrono::milliseconds(10000))
+         : m_timeout(timeout), m_quarantine(quarantine)
+     {
+     }
+ 
+-    void add(const sPending &pending) { m_pending.push_back(pending); }
++    /**
++     * Adds a request. An outstanding request of the same station for the same BSSID and channel is
++     * replaced (the controller asks again only after it gave up on the earlier one): the older one
++     * is returned, so that two requests with the same key are never outstanding together and a
++     * report without a dialog token cannot be ambiguous between them.
++     */
++    std::vector<sPending> add(const sPending &pending)
++    {
++        std::vector<sPending> superseded;
++        for (auto it = m_pending.begin(); it != m_pending.end();) {
++            if (it->sta_mac == pending.sta_mac && it->bssid == pending.bssid &&
++                it->channel == pending.channel) {
++                superseded.push_back(*it);
++                it = m_pending.erase(it);
++            } else {
++                ++it;
++            }
++        }
++        m_pending.push_back(pending);
++        return superseded;
++    }
+ 
+     size_t size() const { return m_pending.size(); }
+ 
+@@ -206,7 +250,8 @@
+      * Applies a BEACON-REQ-TX-STATUS event. Returns true if it belongs to an outstanding request;
+      * with ack == 0 that request is removed and returned in removed (nothing will answer it).
+      */
+-    bool on_tx_status(const std::string &sta_mac, int token, bool acked, sPending &removed)
++    bool on_tx_status(const std::string &sta_mac, int token, bool acked, sPending &removed,
++                      clk::time_point now = clk::now())
+     {
+         for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
+             if (it->sta_mac != sta_mac) {
+@@ -223,7 +268,7 @@
+                 return true;
+             }
+             removed = *it;
+-            close(*it, clk::now());
++            close(*it, now);
+             m_pending.erase(it);
+             return true;
+         }
+@@ -248,7 +293,7 @@
+             return is_wildcard_bssid(p.bssid) || p.bssid == resp.bssid;
+         };
+         auto channel_ok = [&](const sPending &p) {
+-            return report_channel_matches(p.channel, resp.op_class, resp.channel);
++            return report_channel_matches(p.channel, resp.op_class, resp.channel, p.bss_width_mhz);
+         };
+ 
+         std::vector<sPending>::iterator chosen = m_pending.end();
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor.cpp
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor.cpp
+@@ -1579,6 +1579,13 @@
+             pending.bssid             = tlvf::mac_to_string(request->params().bssid);
+             pending.token             = dialog_token;
+             pending.channel           = request->params().channel;
++            // The controller names the operating class of the radio of the requested BSS: its
++            // width is the real width of that BSS (wide classes only, otherwise not known).
++            {
++                const int width = beerocks::beacon11k_pending::op_class_width_mhz(
++                    request->params().op_class);
++                pending.bss_width_mhz = width > 20 ? width : 0;
++            }
+             pending.request_id        = beerocks_header->id();
+             pending.remaining_reports = std::max<int>(1, request->params().expected_reports_count);
+             pending.time              = std::chrono::steady_clock::now();
+@@ -1589,10 +1596,14 @@
+                 send_beacon_local_failure(pending,
+                                           beerocks::beacon11k_pending::kRepModeRequestRefused);
+             } else {
+-                m_beacon_pending.add(pending);
++                for (const auto &old : m_beacon_pending.add(pending)) {
++                    LOG(INFO) << "beacon request of " << old.sta_mac << " (token " << old.token
++                              << ") superseded by token " << pending.token;
++                }
+                 LOG(DEBUG) << "beacon request pending: sta=" << sta_mac
+                            << " bssid=" << pending.bssid << " token=" << pending.token
+-                           << " channel=" << int(pending.channel);
++                           << " channel=" << int(pending.channel)
++                           << " bss_width=" << pending.bss_width_mhz;
+             }
+             break;
+         }
+--- a/controller/src/beerocks/master/tasks/optimal_path_task.cpp
++++ b/controller/src/beerocks/master/tasks/optimal_path_task.cpp
+@@ -1932,6 +1932,12 @@
+                 TASK_LOG(WARNING) << "beacon failure for unknown AP " << bssid;
+                 break;
+             }
++            if (potential_11k_aps[failed_ap]) {
++                // the AP already has a valid measurement: a late failure cannot cancel it
++                TASK_LOG(INFO) << "ignoring failure answer for " << failed_ap
++                               << ", it already has a valid beacon measurement";
++                break;
++            }
+             beacon_failed_aps.insert(failed_ap);
+             TASK_LOG(INFO) << "no 802.11k measurement of " << sta_mac << " on " << failed_ap
+                            << " (report mode " << int(response->params().rep_mode)
+@@ -1955,12 +1961,18 @@
+                 break;
+             }
+ 
++            // A repeated or late answer for an AP that already has its measurement is stored
++            // (it is the newest) but not counted again.
++            const bool already_counted = potential_11k_aps[radio_mac];
+             potential_11k_aps[radio_mac] = true;
+             station->set_beacon_measurement(radio_mac, response->params().rcpi,
+                                             response->params().rsni);
+-            valid_beacon_measurement_report_count++;
++            if (!already_counted) {
++                valid_beacon_measurement_report_count++;
++            }
+             TASK_LOG(INFO) << "beacon measurement response on bssid " << bssid << " is valid!";
+-            if (valid_beacon_measurement_report_count == potential_11k_aps.size()) {
++            if (!already_counted &&
++                valid_beacon_measurement_report_count == potential_11k_aps.size()) {
+                 state = FIND_AND_PICK_HOSTAP_11K;
+             }
+         } else {
+--- a/common/beerocks/bwl/nl80211/hostapd_sta_reply.h
++++ b/common/beerocks/bwl/nl80211/hostapd_sta_reply.h
+@@ -37,6 +37,16 @@
+     bool has_ext_capab = false;
+     std::vector<uint8_t> ext_capab;
+ 
++    // HT Capabilities Info field ("ht_caps_info=0x...", HT stations only). The HT MCS set is not
++    // part of the stock reply, so the number of HT spatial streams stays unknown.
++    int ht_caps_info = -1;
++    // VHT Capabilities Information field ("vht_caps_info=0x..." or the first octets of vht_capab)
++    int64_t vht_caps_info = -1;
++    // Raw VHT capabilities ("vht_capab=<hex>": 4 octets info, then the supported MCS set)
++    std::vector<uint8_t> vht_capab;
++    // Raw HE capabilities ("he_capab=<hex>": 6 octets MAC, 11 octets PHY, then the MCS set)
++    std::vector<uint8_t> he_capab;
++
+     bool has_flag(const char *name) const
+     {
+         return has_flags && flags.find(name) != std::string::npos;
+@@ -102,6 +112,26 @@
+     return true;
+ }
+ 
++/** Decodes a hex string without separators; false when empty, odd or not hex. */
++inline bool hex_text_to_bytes(const std::string &val, std::vector<uint8_t> &bytes)
++{
++    bytes.clear();
++    if (val.empty() || (val.size() % 2) != 0) {
++        return false;
++    }
++    for (size_t i = 0; i < val.size(); i += 2) {
++        char *end              = nullptr;
++        const std::string byte = val.substr(i, 2);
++        const long v           = std::strtol(byte.c_str(), &end, 16);
++        if (end == byte.c_str() || *end != 0) {
++            bytes.clear();
++            return false;
++        }
++        bytes.push_back(uint8_t(v));
++    }
++    return true;
++}
++
+ /**
+  * Parse a STA-FIRST / STA-NEXT / STA reply.
+  *
+@@ -152,26 +182,143 @@
+             }
+         } else if (key == "ext_capab") {
+             std::vector<uint8_t> bytes;
+-            bool ok = (val.size() % 2) == 0;
+-            for (size_t i = 0; ok && i < val.size(); i += 2) {
+-                char *end        = nullptr;
+-                const std::string byte = val.substr(i, 2);
+-                const long v     = std::strtol(byte.c_str(), &end, 16);
+-                if (end == byte.c_str() || *end != 0) {
+-                    ok = false;
+-                    break;
+-                }
+-                bytes.push_back(uint8_t(v));
+-            }
+-            if (ok && !bytes.empty()) {
++            if (hex_text_to_bytes(val, bytes)) {
+                 out.ext_capab     = bytes;
+                 out.has_ext_capab = true;
+             }
++        } else if (key == "ht_caps_info") {
++            char *end    = nullptr;
++            const long v = std::strtol(val.c_str(), &end, 0);
++            if (end != val.c_str() && v >= 0 && v <= 0xFFFF) {
++                out.ht_caps_info = int(v);
++            }
++        } else if (key == "vht_caps_info") {
++            char *end         = nullptr;
++            const long long v = std::strtoll(val.c_str(), &end, 0);
++            if (end != val.c_str() && v >= 0 && v <= 0xFFFFFFFFLL) {
++                out.vht_caps_info = v;
++            }
++        } else if (key == "vht_capab") {
++            std::vector<uint8_t> bytes;
++            // info(4) + rx map(2) + rx highest(2) + tx map(2) + tx highest(2)
++            if (hex_text_to_bytes(val, bytes) && bytes.size() >= 12) {
++                out.vht_capab = bytes;
++            }
++        } else if (key == "he_capab") {
++            std::vector<uint8_t> bytes;
++            // MAC(6) + PHY(11) + RX/TX MCS map for up to 80 MHz (2 + 2)
++            if (hex_text_to_bytes(val, bytes) && bytes.size() >= 21) {
++                out.he_capab = bytes;
++            }
+         }
+     }
+     return !first;
+ }
+ 
++/**
++ * Station capabilities that hostapd's station entry really reports. 0 means "not reported", never
++ * "not supported": fields that the stock reply does not carry (the HT MCS set, Rx/Tx rates) are
++ * never derived or guessed.
++ *
++ * Bandwidth values equal beerocks::eWiFiBandwidth (1 = 20, 2 = 40, 3 = 80, 4 = 80+80, 5 = 160).
++ */
++struct sHostapdDerivedCaps {
++    bool ht = false;
++    bool vht = false;
++    bool he = false;
++
++    uint8_t ht_bw = 0;               // 1 or 2
++    uint8_t ht_sm_power_save = 0;    // as in the HT capabilities (0 static, 1 dynamic, 3 disabled)
++    bool ht_sm_power_save_known = false;
++    uint8_t ht_low_bw_short_gi  = 0; // 20 MHz
++    uint8_t ht_high_bw_short_gi = 0; // 40 MHz
++
++    uint8_t vht_bw = 0;              // 3 (80) or 5 (160)
++    uint8_t vht_low_bw_short_gi  = 0; // 80 MHz
++    uint8_t vht_high_bw_short_gi = 0; // 160 MHz
++    uint8_t vht_su_beamformer = 0;
++    uint8_t vht_mu_beamformer = 0;
++    uint8_t vht_ss  = 0;             // highest spatial stream count with a non-empty Rx MCS map
++    uint8_t vht_mcs = 0;             // highest MCS index of that stream count (7, 8 or 9)
++
++    uint8_t he_bw  = 0;              // 2 (40, 2.4 GHz), 3 (80), 4 (80+80) or 5 (160)
++    uint8_t he_ss  = 0;
++    uint8_t he_mcs = 0;              // 7, 9 or 11
++};
++
++inline void highest_stream(uint16_t map, bool he, uint8_t &ss, uint8_t &mcs)
++{
++    for (uint8_t i = 8; i > 0; --i) {
++        const unsigned v = (map >> (2 * (i - 1))) & 0x3;
++        if (v == 0x3) { // this stream count is not supported
++            continue;
++        }
++        ss = i;
++        if (he) {
++            mcs = (v == 0) ? 7 : (v == 1) ? 9 : 11;
++        } else {
++            mcs = uint8_t(7 + v); // 0 -> MCS 0-7, 1 -> 0-8, 2 -> 0-9
++        }
++        return;
++    }
++}
++
++inline sHostapdDerivedCaps derive_capabilities(const sHostapdStaReply &sta)
++{
++    sHostapdDerivedCaps c;
++
++    if (sta.ht_caps_info >= 0) {
++        const unsigned info = unsigned(sta.ht_caps_info);
++        c.ht                = true;
++        c.ht_bw             = (info & 0x0002) ? 2 : 1;
++        c.ht_sm_power_save  = uint8_t((info >> 2) & 0x3);
++        c.ht_sm_power_save_known = true;
++        c.ht_low_bw_short_gi     = (info & 0x0020) ? 1 : 0;
++        c.ht_high_bw_short_gi    = (info & 0x0040) ? 1 : 0;
++    }
++
++    int64_t vht_info = sta.vht_caps_info;
++    if (vht_info < 0 && sta.vht_capab.size() >= 4) {
++        vht_info = int64_t(sta.vht_capab[0]) | (int64_t(sta.vht_capab[1]) << 8) |
++                   (int64_t(sta.vht_capab[2]) << 16) | (int64_t(sta.vht_capab[3]) << 24);
++    }
++    if (vht_info >= 0) {
++        const uint32_t info = uint32_t(vht_info);
++        c.vht               = true;
++        const unsigned cw   = (info >> 2) & 0x3; // 0: 80 MHz, 1: 160, 2: 160 and 80+80
++        if (cw == 0) {
++            c.vht_bw = 3;
++        } else if (cw <= 2) {
++            c.vht_bw = 5;
++        } // 3 is reserved: unknown
++        c.vht_low_bw_short_gi  = (info & (1u << 5)) ? 1 : 0;
++        c.vht_high_bw_short_gi = (info & (1u << 6)) ? 1 : 0;
++        c.vht_su_beamformer    = (info & (1u << 11)) ? 1 : 0;
++        c.vht_mu_beamformer    = (info & (1u << 19)) ? 1 : 0;
++    }
++    if (sta.vht_capab.size() >= 12) {
++        const uint16_t rx_map = uint16_t(sta.vht_capab[4] | (sta.vht_capab[5] << 8));
++        highest_stream(rx_map, false, c.vht_ss, c.vht_mcs);
++    }
++
++    if (sta.he_capab.size() >= 21) {
++        c.he = true;
++        const uint8_t phy0 = sta.he_capab[6]; // first PHY capabilities octet
++        if (phy0 & 0x08) {        // 160 MHz in 5 GHz
++            c.he_bw = 5;
++        } else if (phy0 & 0x10) { // 80+80 MHz in 5 GHz
++            c.he_bw = 4;
++        } else if (phy0 & 0x04) { // 40 and 80 MHz in 5 GHz
++            c.he_bw = 3;
++        } else if (phy0 & 0x02) { // 40 MHz in 2.4 GHz
++            c.he_bw = 2;
++        }
++        const uint16_t rx_map = uint16_t(sta.he_capab[17] | (sta.he_capab[18] << 8));
++        highest_stream(rx_map, true, c.he_ss, c.he_mcs);
++    }
++    return c;
++}
++
+ } // namespace nl80211
+ } // namespace bwl
+ 
+--- a/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.cpp
+@@ -1369,8 +1369,52 @@
+         // "valid" tells the agent that btm_supported is known although there is no frame
+         caps.valid = 1;
+     }
++
++    // PHY capabilities of the station entry (HT/VHT/HE information elements of the association
++    // request, kept by hostapd). Only what is reported is filled in; the rest stays 0 = unknown.
++    const auto phy = derive_capabilities(sta);
++    if (phy.ht) {
++        caps.ht_bw                = phy.ht_bw;
++        caps.ht_sm_power_save     = phy.ht_sm_power_save;
++        caps.ht_low_bw_short_gi   = phy.ht_low_bw_short_gi;
++        caps.ht_high_bw_short_gi  = phy.ht_high_bw_short_gi;
++        caps.wifi_standard |= beerocks::STANDARD_N;
++        caps.max_ch_width = std::max<uint8_t>(caps.max_ch_width, phy.ht_bw);
++    }
++    if (phy.vht) {
++        caps.vht_bw                = phy.vht_bw;
++        caps.vht_low_bw_short_gi   = phy.vht_low_bw_short_gi;
++        caps.vht_high_bw_short_gi  = phy.vht_high_bw_short_gi;
++        caps.vht_su_beamformer     = phy.vht_su_beamformer;
++        caps.vht_mu_beamformer     = phy.vht_mu_beamformer;
++        caps.wifi_standard |= beerocks::STANDARD_AC;
++        caps.band_5g_capable = 1; // VHT exists in the 5 GHz band only
++        caps.max_ch_width    = std::max<uint8_t>(caps.max_ch_width, phy.vht_bw);
++        if (phy.vht_ss) {
++            caps.vht_ss      = phy.vht_ss;
++            caps.vht_mcs     = phy.vht_mcs;
++            caps.ant_num     = std::max<uint8_t>(caps.ant_num, phy.vht_ss);
++            caps.max_streams = std::max<uint8_t>(caps.max_streams, phy.vht_ss);
++            caps.max_mcs     = std::max<uint8_t>(caps.max_mcs, phy.vht_mcs);
++        }
++    }
++    if (phy.he) {
++        caps.wifi_standard |= beerocks::STANDARD_AX;
++        caps.he_bw = phy.he_bw;
++        caps.max_ch_width = std::max<uint8_t>(caps.max_ch_width, phy.he_bw);
++        if (phy.he_ss) {
++            caps.he_ss       = phy.he_ss;
++            caps.he_mcs      = phy.he_mcs;
++            caps.ant_num     = std::max<uint8_t>(caps.ant_num, phy.he_ss);
++            caps.max_streams = std::max<uint8_t>(caps.max_streams, phy.he_ss);
++            caps.max_mcs     = std::max<uint8_t>(caps.max_mcs, phy.he_mcs);
++        }
++    }
+     LOG(DEBUG) << "hostapd capabilities of " << mac << ": rrm=" << rrm << " btm=" << btm
+-               << " (-1 = not reported)";
++               << " (-1 = not reported) ht=" << phy.ht << " vht=" << phy.vht << " he=" << phy.he
++               << " vht_ss=" << int(phy.vht_ss) << " vht_mcs=" << int(phy.vht_mcs)
++               << " he_ss=" << int(phy.he_ss) << " he_mcs=" << int(phy.he_mcs)
++               << " (0 = not reported; HT streams/MCS are not part of the hostapd reply)";
+ }
+ 
+ void ap_wlan_hal_nl80211::push_existing_client_event(int vap_id, const std::string &mac)

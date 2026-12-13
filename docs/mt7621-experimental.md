@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r10.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r10.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r11.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r11.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r10.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r10.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r11.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r11.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r10.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r11.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -293,7 +293,7 @@ it does not write firmware).
   probe is answered towards the controller instead of timing out; repeated per-poll HAL
   and ARP debug messages are limited to one per minute and key. See the "r8" section of the
   [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md).
-- **802.11k beacon measurements and central roaming (r9/r10, not validated on hardware):** the
+- **802.11k beacon measurements and central roaming (r9/r10/r11, not validated on hardware):** the
   monitor dropped every `BEACON-RESP-RX` (the handler returned before using it), so the
   controller always timed out although the HAL parsed the report. r9 forwards the report after
   pairing it strictly with an outstanding request: hostapd's real dialog token is read from the
@@ -310,6 +310,13 @@ it does not write firmware).
   10 s (it may be that request's late or repeated answer). A successful beacon measurement (the
   downlink RCPI seen by the client) is kept apart from the uplink RSSI and counts as the
   trusted target measurement of the steering decision on its own validity and age.
+  r11: the reported channel is also matched against the center of the block of the real width of
+  the requested BSS (known from the radio's operating class), because clients report a 20 MHz
+  class with the center channel of an 80 MHz BSS (class 121, channel 122 for primary 116); the
+  general check is unchanged. A request lives 3 s and a repeated request for the same
+  station/BSSID/channel replaces the older one; duplicate valid answers are not counted twice.
+  Client capabilities (bandwidth, short GI, VHT/HE streams and MCS) are decoded from hostapd's
+  `STA <mac>` reply; fields the reply does not carry (HT MCS set, rates) stay unknown.
   Report fields are decoded as little-endian octets (parent TSF was not byte-swapped), the report
   mode is hexadecimal, and the operating class of the request is the 20 MHz class of the primary
   channel instead of the 80 MHz class of the BSS. Cross measurements are only requested from
