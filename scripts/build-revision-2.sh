@@ -47,6 +47,10 @@ case "$phase" in
 esac
 
 case "$sdk_archive" in
+    *ramips-mt7621*)
+        sdk_sha256="e4e3f25962ddf3ed55207fed456ecd1d6e55f3482c976b3183a640df6ef0adf0"
+        expected_arch="mipsel_24kc"
+        ;;
     *mediatek-mt7622*)
         sdk_sha256="$mediatek_sha256"
         expected_arch="aarch64_cortex-a53"
@@ -217,7 +221,14 @@ run_compile() {
     require="${PRPLMESH_REQUIRE_ISOLATION:-0}"
     selfcheck "$require"
 
-    make FORCE=1 -j"$jobs" package/prplmesh-stock/compile
+    if [[ "$expected_arch" == mipsel_24kc ]]; then
+        # The SDK host Python may not include PyYAML, which TLVF needs.
+        export PRPLMESH_HOST_PYTHON="${PRPLMESH_HOST_PYTHON:-/usr/bin/python3}"
+        "$PRPLMESH_HOST_PYTHON" -c 'import yaml.constructor'
+        # Work around the Lua dependency build failure observed on this SDK.
+        make FORCE=1 -j1 V=s package/feeds/base/lua/compile
+    fi
+    make FORCE=1 -j"$jobs" V=s package/prplmesh-stock/compile
 
     mapfile -t artifacts < <(find bin/packages -type f \
         -name 'prplmesh-stock-6.0.1-r3.apk' -print | sort)
