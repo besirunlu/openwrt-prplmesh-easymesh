@@ -24,7 +24,7 @@
 + *   event    BEACON-REQ-TX-STATUS <sta> <token> ack=<0|1>
 + *   event    BEACON-RESP-RX <sta> <token> <report mode, hex> <report, hex>
 + *
-+ * The beacon report (IEEE 802.11-2020, 9.4.2.21.7) is a sequence of octets with little-endian
++ * The beacon report (IEEE 802.11-2020, beacon report subclause) is a sequence of octets with little-endian
 + * multi-octet fields: operating class (1), channel (1), actual measurement start time (8),
 + * measurement duration (2), reported frame information (1), RCPI (1), RSNI (1), BSSID (6),
 + * antenna ID (1), parent TSF (4). Optional subelements follow and are ignored.
