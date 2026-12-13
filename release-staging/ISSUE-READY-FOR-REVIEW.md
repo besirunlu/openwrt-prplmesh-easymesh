@@ -2,15 +2,22 @@
 
 Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6 / `ramips/mt7621` / `mipsel_24kc`** (Zyxel Multy M1), in two variants: **agent-only** and **controller + agent**. Revision **r7** adds passive associated-client metrics, steering safety and capability enforcement on top of r6, which adds nl80211 HAL client discovery, live client tracking and associated-client/channel metrics (gap analysis in `docs/mt7621-nl80211-hal-gap-analysis.md`) on top of r5, which adds a diagnostic WSC M1 destination override on top of the r4 opt-in WSC interoperability switches, after r3/r4 hardware testing (r3 fixed the bridge/wired-backhaul blocker found with r2: backhaul now reaches OPERATIONAL and the Huawei UI shows the Zyxel as Agent). Remaining blocker: no WSC M2 is received. Controller-driven Wi-Fi configuration stays **disabled by default**. r2 and r3 were hardware-tested; r5 is not yet validated on hardware.
 
-- **Final commit (built by CI):** `9d7be96e65ae59b95e33484cfd83ee8f560793b9`
-- Package revision: `6.0.1-r7`
+- **Final commit (built by CI):** `cd13d03f97c2ffcc12d0979bb10f37291a00db79`
+- Package revision: `6.0.1-r8`
+
+## Changes in r8
+
+- A failed active RSSI measurement (-127 dBm, packets -1, PHY 0) no longer overwrites valid stored RSSI/PHY; active and passive RSSI are stored separately; RX and TX PHY rates have their own timestamps.
+- Automatic steering requires trusted measurements on the current and the target AP (own radio only; no cross-band sibling fallback).
+- No re-measurement of APs that reported failure; failed ARP probes are answered; unanswered 802.11k probe is "unconfirmed", not "unsupported"; per-poll debug logs throttled.
+- Not validated on hardware.
 
 ## Changes in r7
 
 - Associated-client RSSI/PHY rate/traffic from `GET_STATION` (exact MAC, signed range, freshness, units) without an IPv4 address; passive values are never reported as active measurements.
 - Clients without a captured association frame: capability report `FAILURE`, unknown BTM/RRM stays unknown; hostapd-reported bits used when available.
 - Controller ignores invalid/stale RSSI, blocks automatic steering on invalid data, queries unassociated metrics only from agents advertising them.
-- Not validated on hardware. Build run 49137219725 needed one rerun of a runner-side apt 403 (no code change).
+- Not validated on hardware.
 
 ## Changes in r6
 
@@ -56,8 +63,8 @@ All options are UCI-selectable, independent and default to the unmodified upstre
 
 | Workflow | Result |
 |---|---|
-| [Build MT7621 EasyMesh APKs (experimental)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49137219725) | success |
-| [Verify (recipe, MT7621, regression tests, shellcheck)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49137219575) | success |
+| [Build MT7621 EasyMesh APKs (experimental)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49167758463) | success |
+| [Verify (recipe, MT7621, regression tests, shellcheck)](https://github.com/besirunlu/openwrt-prplmesh-easymesh/actions/runs/49167758405) | success |
 
 ## Packages
 
@@ -65,8 +72,8 @@ Artifacts of the build run above (separate per variant; reference dependencies a
 
 | Package | Compressed | Installed | SHA256 |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r7.apk` | 1,957,900 B | 8,341,691 B | `2d2a63aa98d175a566799c9fe3ed62801f835d91d99dc3ef92e63cf65bbbabcc` |
-| `prplmesh-mt7621-full-6.0.1-r7.apk` | 3,587,022 B | 14,667,657 B | `7fa7dc5b1e208854472597757911651a18a9c720706c10e7838f1db9938a690c` |
+| `prplmesh-mt7621-agent-6.0.1-r8.apk` | 1,962,019 B | 8,345,843 B | `3d16ee947a1b50162ba8b14e39c4b654c2c3ab342a93f3160ff08c7f47312d26` |
+| `prplmesh-mt7621-full-6.0.1-r8.apk` | 3,597,543 B | 14,684,077 B | `726f9c3adb8ea1c68807d62bbeafda3f8df2966e6afa1c9d01959daa95fad10d` |
 
 ## Known risks
 

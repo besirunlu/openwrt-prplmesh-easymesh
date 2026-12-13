@@ -4,15 +4,15 @@ Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6, `ramips/mt7621`, `mi
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r7.apk` | Agent only, size-optimised | 1,957,900 B | 8,341,691 B |
-| `prplmesh-mt7621-full-6.0.1-r7.apk` | Controller + Agent | 3,587,022 B | 14,667,657 B |
+| `prplmesh-mt7621-agent-6.0.1-r8.apk` | Agent only, size-optimised | 1,962,019 B | 8,345,843 B |
+| `prplmesh-mt7621-full-6.0.1-r8.apk` | Controller + Agent | 3,597,543 B | 14,684,077 B |
 
 ```text
-2d2a63aa98d175a566799c9fe3ed62801f835d91d99dc3ef92e63cf65bbbabcc  prplmesh-mt7621-agent-6.0.1-r7.apk
-7fa7dc5b1e208854472597757911651a18a9c720706c10e7838f1db9938a690c  prplmesh-mt7621-full-6.0.1-r7.apk
+3d16ee947a1b50162ba8b14e39c4b654c2c3ab342a93f3160ff08c7f47312d26  prplmesh-mt7621-agent-6.0.1-r8.apk
+726f9c3adb8ea1c68807d62bbeafda3f8df2966e6afa1c9d01959daa95fad10d  prplmesh-mt7621-full-6.0.1-r8.apk
 ```
 
-r7 adds passive station metrics (no IPv4 needed), safe steering on invalid measurements, unknown-capability handling and unassociated-metric capability enforcement. r6 added existing-client discovery (hostapd `STA-FIRST`/`STA-NEXT`), BSSID on live association events, survey-based channel utilization/transmit/noise, per-station tx errors, and stops advertising unassociated STA link metrics. Not validated on hardware; see `docs/mt7621-nl80211-hal-gap-analysis.md`.
+r8 keeps valid RSSI/PHY when an active measurement fails (separate active/passive storage, per-direction PHY age, steering needs trusted data on current and target AP, no repeats after an explicit failure, throttled debug logs). r7 added passive station metrics (no IPv4 needed), safe steering on invalid measurements, unknown-capability handling and unassociated-metric capability enforcement. r6 added existing-client discovery (hostapd `STA-FIRST`/`STA-NEXT`), BSSID on live association events, survey-based channel utilization/transmit/noise, per-station tx errors, and stops advertising unassociated STA link metrics. Not validated on hardware; see `docs/mt7621-nl80211-hal-gap-analysis.md`.
 
 Key points:
 
