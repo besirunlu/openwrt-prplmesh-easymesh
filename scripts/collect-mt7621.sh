@@ -12,7 +12,7 @@ apk_bin="$sdk/staging_dir/host/bin/apk"
 readelf_bin=$(find "$sdk/staging_dir" -path '*toolchain-*/bin/*-readelf' -print -quit)
 [[ -x "$apk_bin" && -x "$readelf_bin" ]] || { echo "SDK tools not found" >&2; exit 1; }
 
-version=6.0.1-r11
+version=6.0.1-r12
 declare -A variant=(
     [prplmesh-mt7621-agent]=agent-only
     [prplmesh-mt7621-full]=controller-agent

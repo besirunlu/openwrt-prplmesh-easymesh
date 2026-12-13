@@ -80,7 +80,7 @@
  }
  
  /** The all-ones BSSID asks for reports of any BSS. */
-@@ -176,13 +200,33 @@
+@@ -176,13 +200,36 @@
   */
  class Table {
  public:
@@ -95,8 +95,9 @@
 +    /**
 +     * Adds a request. An outstanding request of the same station for the same BSSID and channel is
 +     * replaced (the controller asks again only after it gave up on the earlier one): the older one
-+     * is returned, so that two requests with the same key are never outstanding together and a
-+     * report without a dialog token cannot be ambiguous between them.
++     * is returned and quarantined like any ended request, so that two requests with the same key are
++     * never outstanding together and a late token-0 answer of the older one is not taken for the
++     * answer of the new one.
 +     */
 +    std::vector<sPending> add(const sPending &pending)
 +    {
@@ -105,6 +106,8 @@
 +            if (it->sta_mac == pending.sta_mac && it->bssid == pending.bssid &&
 +                it->channel == pending.channel) {
 +                superseded.push_back(*it);
++                // the replaced request may still be answered late: same rule as for any ended one
++                close(*it, pending.time);
 +                it = m_pending.erase(it);
 +            } else {
 +                ++it;
@@ -116,7 +119,7 @@
  
      size_t size() const { return m_pending.size(); }
  
-@@ -206,7 +250,8 @@
+@@ -206,7 +253,8 @@
       * Applies a BEACON-REQ-TX-STATUS event. Returns true if it belongs to an outstanding request;
       * with ack == 0 that request is removed and returned in removed (nothing will answer it).
       */
@@ -126,7 +129,7 @@
      {
          for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
              if (it->sta_mac != sta_mac) {
-@@ -223,7 +268,7 @@
+@@ -223,7 +271,7 @@
                  return true;
              }
              removed = *it;
@@ -135,7 +138,7 @@
              m_pending.erase(it);
              return true;
          }
-@@ -248,7 +293,7 @@
+@@ -248,7 +296,7 @@
              return is_wildcard_bssid(p.bssid) || p.bssid == resp.bssid;
          };
          auto channel_ok = [&](const sPending &p) {
@@ -192,7 +195,7 @@
              beacon_failed_aps.insert(failed_ap);
              TASK_LOG(INFO) << "no 802.11k measurement of " << sta_mac << " on " << failed_ap
                             << " (report mode " << int(response->params().rep_mode)
-@@ -1955,12 +1961,18 @@
+@@ -1955,12 +1961,22 @@
                  break;
              }
  
@@ -200,6 +203,10 @@
 +            // (it is the newest) but not counted again.
 +            const bool already_counted = potential_11k_aps[radio_mac];
              potential_11k_aps[radio_mac] = true;
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++            // an AP is either measured or failed, never both
++            beacon_failed_aps.erase(radio_mac);
++#endif
              station->set_beacon_measurement(radio_mac, response->params().rcpi,
                                              response->params().rsni);
 -            valid_beacon_measurement_report_count++;

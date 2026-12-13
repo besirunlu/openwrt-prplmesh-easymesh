@@ -73,6 +73,8 @@ for variant in agent full; do
     has "$mon/monitor.cpp" "resp.op_class = hal_report->op_class" "operating class not used for matching"
     has "$mon/monitor.cpp" "pending.bss_width_mhz" "real BSS width not kept with the request"
     has "$mon/monitor.cpp" "superseded by token" "repeated request not replacing the older one"
+    has "$ctl/tasks/optimal_path_task.cpp" "beacon_failed_aps.erase(radio_mac)" "AP can be measured and failed at once"
+    has "$mon/beacon_pending.h" "close(*it, pending.time)" "replaced request not quarantined"
     has "$ctl/tasks/optimal_path_task.cpp" "already_counted" "duplicate answers are counted twice"
     has "$hal/ap_wlan_hal_nl80211.cpp" "derive_capabilities(" "hostapd client capabilities unused"
     has "$src/common/beerocks/bwl/shared/nl80211_client_impl.cpp" "noise_log_throttle" "survey noise log not limited"
@@ -197,7 +199,7 @@ int main()
         CHECK(t.size() == 1);
     }
     // a repeated request for the same BSSID and channel replaces the outstanding one, so token 0
-    // can never be ambiguous between them
+    // can never be ambiguous between them; the replaced one counts as ended (quarantine)
     {
         bp::Table t;
         CHECK(t.add(pending(sta, "02:00:00:00:00:b1", 10, 36, 1, t0)).empty());
@@ -205,6 +207,10 @@ int main()
         CHECK(old.size() == 1 && old[0].request_id == 1 && t.size() == 1);
         bp::sPending out;
         bp::sResponse resp{sta, "02:00:00:00:00:b1", 0, 36};
+        // a token-0 report may be the late answer of the replaced request: not matched
+        CHECK(t.match(resp, t0, out) == bp::eMatch::TOKEN_ZERO_RECENTLY_CLOSED && t.size() == 1);
+        // the dialog token identifies the new request
+        resp.token = 11;
         CHECK(t.match(resp, t0, out) == bp::eMatch::MATCHED && out.request_id == 2);
         // another BSSID of the same station is not replaced
         CHECK(t.add(pending(sta, "02:00:00:00:00:b2", 12, 36, 3, t0)).empty());
@@ -502,16 +508,29 @@ int main()
         CHECK(t.expire(t0 + std::chrono::milliseconds(2900)).empty());
         CHECK(t.expire(t0 + std::chrono::milliseconds(3000)).size() == 1 && t.size() == 0);
 
-        // the repetition replaces an outstanding older request; its answer is not matched twice
+        // the repetition replaces an outstanding older request: a token-0 answer might belong to
+        // the replaced one, so it is not taken for the new request (a token would identify it)
         bp::Table r;
         r.add(w);
         bp::sPending w2 = pending(s0, b0, 16, 116, 2, t0 + std::chrono::milliseconds(2500));
         w2.bss_width_mhz = 80;
         CHECK(r.add(w2).size() == 1 && r.size() == 1);
-        CHECK(r.match(resp, t0 + std::chrono::milliseconds(2800), out) == bp::eMatch::MATCHED &&
+        CHECK(r.match(resp, t0 + std::chrono::milliseconds(2800), out) ==
+              bp::eMatch::TOKEN_ZERO_RECENTLY_CLOSED);
+        resp.token = 16;
+        CHECK(r.match(resp, t0 + std::chrono::milliseconds(2900), out) == bp::eMatch::MATCHED &&
               out.request_id == 2);
-        CHECK(r.match(resp, t0 + std::chrono::milliseconds(2900), out) ==
+        resp.token = 0;
+        CHECK(r.match(resp, t0 + std::chrono::milliseconds(3000), out) ==
               bp::eMatch::NO_PENDING_REQUEST);
+        // after the quarantine the replaced request cannot be confused with a new one any more
+        bp::Table slow(std::chrono::milliseconds(30000), std::chrono::milliseconds(10000));
+        slow.add(w);
+        slow.add(w2);
+        CHECK(slow.match(resp, t0 + std::chrono::seconds(12), out) ==
+              bp::eMatch::TOKEN_ZERO_RECENTLY_CLOSED);
+        CHECK(slow.match(resp, t0 + std::chrono::milliseconds(12600), out) == bp::eMatch::MATCHED &&
+              out.request_id == 2);
         // a late duplicate does not match a third request of the same BSS soon afterwards
         bp::sPending w3 = pending(s0, b0, 17, 116, 3, t0 + std::chrono::milliseconds(3200));
         w3.bss_width_mhz = 80;

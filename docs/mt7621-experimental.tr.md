@@ -13,8 +13,8 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r11.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
-| `prplmesh-mt7621-full-6.0.1-r11.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r12.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r12.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
 Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
@@ -67,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r11.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r11.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r12.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r12.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r11.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r12.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
@@ -269,3 +269,5 @@ birincil 116); genel kanal denetimi gevşetilmedi. İstek ömrü 3 sn; aynı ist
 istek eskisinin yerini alıyor, yinelenen geçerli yanıtlar iki kez sayılmıyor. İstemci yetenekleri
 (bant genişliği, short GI, VHT/HE akış ve MCS) hostapd `STA <mac>` yanıtından okunuyor; yanıtta
 olmayan alanlar (HT MCS kümesi, hızlar) bilinmiyor olarak kalıyor, uydurulmuyor.
+
+r12: yerine geçilen istek de sonlanmış istek gibi karantinaya alınıyor; sonradan geçerli yanıt alan AP başarısız AP kümesinden çıkarılıyor (AP aynı anda hem ölçülmüş hem başarısız sayılmıyor).

@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r11.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r11.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r12.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r12.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r11.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r11.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r12.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r12.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r11.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r12.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -314,7 +314,7 @@ it does not write firmware).
   the requested BSS (known from the radio's operating class), because clients report a 20 MHz
   class with the center channel of an 80 MHz BSS (class 121, channel 122 for primary 116); the
   general check is unchanged. A request lives 3 s and a repeated request for the same
-  station/BSSID/channel replaces the older one; duplicate valid answers are not counted twice.
+  station/BSSID/channel replaces the older one; duplicate valid answers are not counted twice. r12: a replaced request is quarantined like an ended one, and an AP with a valid answer is removed from the failed-AP set.
   Client capabilities (bandwidth, short GI, VHT/HE streams and MCS) are decoded from hostapd's
   `STA <mac>` reply; fields the reply does not carry (HT MCS set, rates) stay unknown.
   Report fields are decoded as little-endian octets (parent TSF was not byte-swapped), the report
