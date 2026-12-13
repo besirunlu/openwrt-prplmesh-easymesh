@@ -1,0 +1,332 @@
+EXPERIMENTAL: not validated on physical hardware or against any EasyMesh controller.
+Package: prplmesh-mt7621-full-6.0.1-r2 (prplmesh-mt7621-full-6.0.1-r2.apk)
+Target: ramips/mt7621, mipsel_24kc, OpenWrt 25.12.6
+Source commit: c8e9466f4d63ca029729e4d21ba72c039ddf9eef
+Compressed size (bytes): 3565535
+Installed size (bytes): 14628836
+
+ELF check (class/data/machine and NEEDED libraries):
+== opt/prplmesh/bin/beerocks_agent
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbtl.so.6
+  NEEDED libmulti_vendor.so.6
+  NEEDED libieee1905_transport_messages.so.6
+  NEEDED libbtlvf.so.6
+  NEEDED libbwl.so.6
+  NEEDED libnl-genl-3.so.200
+  NEEDED libprplmesh_hostapd.so.6
+  NEEDED libbpl.so.6
+  NEEDED libnbapi.so.6
+  NEEDED libbcl.so.6
+  NEEDED libtlvf.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libmapfcommon.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== opt/prplmesh/bin/beerocks_cli
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbml.so.6
+  NEEDED libmapfcommon.so.6
+  NEEDED libbtlvf.so.6
+  NEEDED libbcl.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== opt/prplmesh/bin/beerocks_controller
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbtl.so.6
+  NEEDED libieee1905_transport_lib.so.6
+  NEEDED libmulti_vendor.so.6
+  NEEDED libieee1905_transport_messages.so.6
+  NEEDED libbpl.so.6
+  NEEDED libbtlvf.so.6
+  NEEDED libnbapi.so.6
+  NEEDED libbcl.so.6
+  NEEDED libtlvf.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libmapfcommon.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== opt/prplmesh/bin/beerocks_fronthaul
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbtlvf.so.6
+  NEEDED libbwl.so.6
+  NEEDED libbpl.so.6
+  NEEDED libnl-genl-3.so.200
+  NEEDED libprplmesh_hostapd.so.6
+  NEEDED libbcl.so.6
+  NEEDED libtlvf.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libmapfcommon.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== opt/prplmesh/bin/beerocks_vendor_message
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbtl.so.6
+  NEEDED libbtlvf.so.6
+  NEEDED libbwl.so.6
+  NEEDED libbpl.so.6
+  NEEDED libnbapi.so.6
+  NEEDED libieee1905_transport_messages.so.6
+  NEEDED libnl-genl-3.so.200
+  NEEDED libprplmesh_hostapd.so.6
+  NEEDED libbcl.so.6
+  NEEDED libtlvf.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libmapfcommon.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== opt/prplmesh/bin/ieee1905_transport
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libieee1905_transport_lib.so.6
+  NEEDED libbpl.so.6
+  NEEDED libbtlvf.so.6
+  NEEDED libieee1905_transport_messages.so.6
+  NEEDED libbcl.so.6
+  NEEDED libtlvf.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libmapfcommon.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libbcl.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libbml.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbtlvf.so.6
+  NEEDED libbcl.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libbpl.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libubus.so.20251202
+  NEEDED libubox.so.20260213
+  NEEDED libuci.so.20250120
+  NEEDED libnbapi.so.6
+  NEEDED libbcl.so.6
+  NEEDED libmapfcommon.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libbtl.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbtlvf.so.6
+  NEEDED libieee1905_transport_messages.so.6
+  NEEDED libbcl.so.6
+  NEEDED libtlvf.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libmapfcommon.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libbtlvf.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbcl.so.6
+  NEEDED libtlvf.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libbwl.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libnl-genl-3.so.200
+  NEEDED libprplmesh_hostapd.so.6
+  NEEDED libbcl.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libmapfcommon.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libelpp.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libieee1905_transport_lib.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbpl.so.6
+  NEEDED libbtlvf.so.6
+  NEEDED libieee1905_transport_messages.so.6
+  NEEDED libbcl.so.6
+  NEEDED libtlvf.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libmapfcommon.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libieee1905_transport_messages.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libmapfcommon.so.6
+  NEEDED libbcl.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libmapfcommon.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libelpp.so.6
+  NEEDED libjson-c.so.5
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libmulti_vendor.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbwl.so.6
+  NEEDED libbpl.so.6
+  NEEDED libbtlvf.so.6
+  NEEDED libnbapi.so.6
+  NEEDED libnl-genl-3.so.200
+  NEEDED libprplmesh_hostapd.so.6
+  NEEDED libmapfcommon.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libbcl.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libnbapi.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libmapfcommon.so.6
+  NEEDED libbcl.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libprplmesh_hostapd.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libbcl.so.6
+  NEEDED libmapfcommon.so.6
+  NEEDED libnl-3.so.200
+  NEEDED libnl-route-3.so.200
+  NEEDED libtlvf.so.6
+  NEEDED libelpp.so.6
+  NEEDED libssl.so.3
+  NEEDED libcrypto.so.3
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
+== usr/lib/libtlvf.so.6.0.1
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           MIPS R3000
+  NEEDED libelpp.so.6
+  NEEDED libstdc++.so.6
+  NEEDED libgcc_s.so.1
+  NEEDED libc.so
