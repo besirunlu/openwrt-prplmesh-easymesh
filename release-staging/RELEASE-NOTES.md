@@ -4,12 +4,12 @@ Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6, `ramips/mt7621`, `mi
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r2.apk` | Agent only, size-optimised | 1,945,191 B | 8,302,822 B |
-| `prplmesh-mt7621-full-6.0.1-r2.apk` | Controller + Agent | 3,565,535 B | 14,628,836 B |
+| `prplmesh-mt7621-agent-6.0.1-r3.apk` | Agent only, size-optimised | 1,945,379 B | 8,302,822 B |
+| `prplmesh-mt7621-full-6.0.1-r3.apk` | Controller + Agent | 3,567,161 B | 14,628,836 B |
 
 ```text
-092673a5c4be83f07a79bf9db17b683023616d0402cffd429a4e9a1d3a88850e  prplmesh-mt7621-agent-6.0.1-r2.apk
-2d129acd155dc50e8be6121a4a4ab826ae845c59b7d07c8b55bc7a9034b52ace  prplmesh-mt7621-full-6.0.1-r2.apk
+90aabde5ac3567603f0ea394a3bf1a43f1f79fae6a6cbe9119f79cdd95e62f7d  prplmesh-mt7621-agent-6.0.1-r3.apk
+7e37816e0ede632aa07442fafbbeb3e16411aab734080ac801ee2349606e33cb  prplmesh-mt7621-full-6.0.1-r3.apk
 ```
 
 Key points:

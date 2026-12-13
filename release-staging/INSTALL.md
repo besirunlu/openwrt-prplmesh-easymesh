@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r2.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r2.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r3.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r3.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r2.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r3.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -106,7 +106,7 @@ This behaviour is **not validated on hardware**.
    uci set prplmesh.radio1.hostap_iface_steer_vaps='phy1-ap0'
    uci set prplmesh.radio1.wireless_section='default_radio1'
    uci set prplmesh.radio1.wireless_device='radio1'
-   uci set prplmesh.config.backhaul_wire_iface='br-lan'
+   uci set prplmesh.config.bridge_iface='br-lan'; uci set prplmesh.config.backhaul_wire_iface='wan'
    uci commit prplmesh
    ```
 
