@@ -19,6 +19,9 @@ jobs:
       - name: Verify pinned inputs, patch set, and safe defaults
         run: bash tests/verify-recipe.sh
 
+      - name: Verify experimental MT7621 recipes
+        run: bash tests/verify-mt7621.sh
+
       - name: Check shell scripts
         run: shellcheck scripts/*.sh tests/*.sh
 

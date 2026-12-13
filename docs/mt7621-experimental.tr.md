@@ -1,0 +1,176 @@
+# Zyxel Multy M1 (MT7621) için deneysel prplMesh APK'ları
+
+> **DENEYSEL.** Bu paketler henüz hiçbir fiziksel cihazda ve hiçbir EasyMesh
+> Controller ile (Huawei dahil) doğrulanmadı. Derlemenin başarılı olması
+> uyumluluğun kanıtı değildir. Firmware yazmak veya cihazı yeniden flash etmek
+> gerekmez; tüm adımlar `apk` ile geri alınabilir.
+
+Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
+
+## İki varyant
+
+| Paket | İçerik | Sıkıştırılmış | Kurulu |
+|---|---|---|---|
+| `prplmesh-mt7621-agent-6.0.1-r1.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`) | 2 498 309 B | 10 902 147 B |
+| `prplmesh-mt7621-full-6.0.1-r1.apk` | Controller + Agent | 3,56 MB | 14,6 MB |
+
+Yerel referans derlemesinin SHA256 değerleri (CI çıktısı `SHA256SUMS` dosyasında
+ayrıca yayınlanır; derlemenin bit-bit aynı olacağı garanti edilmez):
+
+```text
+dcef982a0e50846e22e802b173bf6e430d1adc462fa11d07a473a47a1012e9c7  prplmesh-mt7621-agent-6.0.1-r1.apk
+d50802e86686f8ca6bfa8f84ab205474a48c29396f81c6809316f012e7e95cbb  prplmesh-mt7621-full-6.0.1-r1.apk
+```
+
+İki paket aynı dosyaları kurduğu için birlikte kurulamaz (`apk` bunu
+`prplmesh-runtime` çakışması olarak reddeder).
+
+**Depolama uyarısı.** Agent-only paket kurulu 10,9 MB tutar; kurulu olmayan
+bağımlılıklar da eklenir (özellikle `libopenssl3` ≈ 4,6 MB, `libstdcpp6`,
+`libnl-route200`). Cihazda `wpad-mbedtls` olduğu için OpenSSL büyük olasılıkla
+kurulu değildir. ~17,6 MB overlay ile bu **çok sınırdadır**; kurmadan önce
+`df -h /overlay` ve `apk info -e libopenssl3 libstdcpp6 libnl-route200` ile bakın.
+
+## `UPDATE` komutu ve Wi-Fi yapılandırması
+
+prplMesh nl80211 HAL'i, Controller'dan gelen BSS/kanal ayarını hostapd
+yapılandırma dosyasına yazıp hostapd'ye `UPDATE ` komutu gönderir. Stock OpenWrt
+hostapd'sinde bu komut yoktur (`UNKNOWN COMMAND`), dolayısıyla değişiklik
+uygulanamaz ve dosya, çalışan hostapd ile uyumsuz kalır.
+
+Çözüm, `wpad` paketine dokunmadan HAL'de yapılır
+(`patches/130-stock-hostapd-reload-config.patch`):
+
+- Stock hostapd'de eşdeğer komut olarak `RELOAD_CONFIG` kullanılır; bu komut,
+  netifd'nin ürettiği `/var/run/hostapd-phyN.conf` dosyasını yeniden okur.
+- **Varsayılan olarak kapalıdır.** `prplmesh.config.apply_controller_wifi_config=0`
+  iken Agent, Controller'dan gelen BSS/kanal ayarlarını **uygulamaz** (loglar) ve
+  mevcut Wi-Fi'nize dokunmaz.
+- `=1` yapılırsa Controller'ın SSID/şifre/kanal ayarları çalışan Wi-Fi'ye
+  uygulanır (BSS kısa süreli yeniden başlayabilir). Servis yeniden başlatılmalıdır.
+- Bu değişiklikler yalnızca `/var/run` altındadır: `wifi reload` veya yeniden
+  başlatma, UCI'den yeniden üretir ve eski hâle döner.
+
+Bu davranış **cihazda doğrulanmamıştır**.
+
+## Kurulum (her Zyxel için ayrı ayrı)
+
+1. Yedek alın ve bilgileri toplayın:
+
+   ```sh
+   sysupgrade -b /tmp/pre-prplmesh-backup.tar.gz   # bilgisayarınıza kopyalayın
+   cp /etc/config/wireless /etc/config/wireless.pre-prplmesh
+   cp /etc/config/network  /etc/config/network.pre-prplmesh
+   df -h /overlay
+   ls -l /var/run/hostapd/
+   ubus list 'hostapd.*'
+   uci show wireless | grep -E "=wifi-(device|iface)|\.device=|\.mode="
+   ```
+
+2. Paketi kopyalayıp kurun (cihaz internete erişebiliyorsa bağımlılıklar resmi
+   depodan gelir):
+
+   ```sh
+   scp -O prplmesh-mt7621-agent-6.0.1-r1.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r1.apk    # SHA256SUMS ile karşılaştırın
+   apk update
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r1.apk
+   ```
+
+   Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
+   süreç kaydetmez. `wpad`, `hostapd` ve `wpa_supplicant` değiştirilmez.
+
+3. Arayüz adlarını cihazınıza göre ayarlayın. Varsayılanlar `phy0-ap0` /
+   `phy1-ap0` ve `default_radio0` / `default_radio1` şeklindedir; 1. adımdaki
+   çıktıyla karşılaştırın ve gerekirse değiştirin:
+
+   ```sh
+   uci set prplmesh.config.mandatory_interfaces='phy0-ap0,phy1-ap0'
+   uci set prplmesh.radio0.hostap_iface='phy0-ap0'
+   uci set prplmesh.radio0.hostap_iface_steer_vaps='phy0-ap0'
+   uci set prplmesh.radio0.wireless_section='default_radio0'
+   uci set prplmesh.radio0.wireless_device='radio0'
+   uci set prplmesh.radio1.hostap_iface='phy1-ap0'
+   uci set prplmesh.radio1.hostap_iface_steer_vaps='phy1-ap0'
+   uci set prplmesh.radio1.wireless_section='default_radio1'
+   uci set prplmesh.radio1.wireless_device='radio1'
+   uci set prplmesh.config.backhaul_wire_iface='br-lan'
+   uci commit prplmesh
+   ```
+
+## Çalıştırma ve Controller rolü
+
+`management_mode` ile seçilir; Controller rolü varsayılan olarak **etkin değildir**:
+
+| Değer | Anlamı |
+|---|---|
+| `Multi-AP-Agent` (varsayılan) | Harici Controller'a (ör. Huawei) Agent olarak bağlanır |
+| `Multi-AP-Controller` | Yalnızca Controller (yalnızca `-full` paketinde) |
+| `Multi-AP-Controller-and-Agent` | Her ikisi (yalnızca `-full` paketinde) |
+
+```sh
+uci set prplmesh.config.management_mode='Multi-AP-Agent'
+uci set prplmesh.config.enabled='1'
+uci commit prplmesh
+/etc/init.d/prplmesh start
+logread -e prplmesh; ps w | grep -E '[i]eee1905|[b]eerocks'
+```
+
+Başlatma ön kontrolü başarısız olursa (hostapd soketi yok, ikili dosya yok,
+geçersiz mod) servis **başlamaz** ve nedeni `logread`'e yazılır.
+
+## Kaldırma ve geri dönüş
+
+```sh
+/etc/init.d/prplmesh stop
+uci set prplmesh.config.enabled='0'; uci commit prplmesh
+wifi reload                          # hostapd yapılandırmasını UCI'den yeniden üretir
+apk del prplmesh-mt7621-agent        # (veya prplmesh-mt7621-full)
+rm -rf /opt/prplmesh /etc/prplmesh /etc/config/prplmesh   # isteğe bağlı: kalan ayarlar
+```
+
+Wi-Fi veya ağ bozulursa:
+
+```sh
+cp /etc/config/wireless.pre-prplmesh /etc/config/wireless
+cp /etc/config/network.pre-prplmesh  /etc/config/network
+/etc/init.d/network restart && wifi
+```
+
+Son çare olarak `sysupgrade -r /tmp/pre-prplmesh-backup.tar.gz` ile yedek geri
+yüklenir (firmware yazılmaz).
+
+## Bilinen uyumluluk sorunları ve doğrulanamayanlar
+
+- **Cihaz doğrulaması yok:** Zyxel Multy M1 üzerinde hiç çalıştırılmadı.
+- **Huawei uyumluluğu bilinmiyor:** Huawei HG8245X6-10 firmware'inin Controller
+  olarak prplMesh Agent ile (IEEE 1905.1 / Multi-AP profili, AP-autoconfiguration
+  WSC/M2) uyumu doğrulanmadı.
+- **Radyo/arayüz adları** `MT7915E` düzeninde (`phy0-ap0`, `phy1-ap0`) varsayıldı;
+  gerçek adlar cihazda doğrulanmalıdır.
+- **`RELOAD_CONFIG` yolu** (yalnızca `apply_controller_wifi_config=1`) denenmedi;
+  BSS'nin yeniden başlaması, istemci kopması veya netifd ile yarışma olabilir.
+  Varsayılan kapalı modda Controller'ın BSS/kanal isteği uygulanmadığı için Agent
+  Controller'a "yapılandırıldı" yanıtı verebilir ama gerçek durum farklı olabilir.
+- **Multi-AP hostapd seçenekleri:** Agent'ın `multi_ap=` BSS ayarları stock
+  `wpad-mbedtls` derlemesinde destekleniyor mu, doğrulanmadı.
+- **MIPS uyumu:** Tüm ELF'ler MIPS32r2, little-endian, o32, musl soft-float olarak
+  doğrulandı (`BUILD-INFO.txt`). Hiçbir ikili çözülmemiş `__atomic`/`__sync`
+  sembolü içermiyor ve `libatomic` gerektirmiyor. Çalışma zamanı hizalama ve
+  atomik davranışı cihazda denenmedi.
+- **Bağımlılık paketleri** (`reference-dependencies-*` artifact'ı) yalnızca
+  referanstır; sistem kütüphanelerinin üzerine kurmayın.
+
+## Fiziksel cihazda yapılması gereken testler
+
+1. `apk add` sonrası `ps` ile prplMesh süreçlerinin **çalışmadığını** doğrulayın.
+2. `enabled=1` ile başlatın; `logread` içinde hostapd soket, nl80211 ve ubus
+   hatası olmadığını, Wi-Fi'nin kesintisiz sürdüğünü doğrulayın.
+3. Huawei tarafında Agent'ın 1905.1 topoloji listesinde göründüğünü ve bağlantı
+   türünün Ethernet olduğunu doğrulayın.
+4. `apply_controller_wifi_config=0` iken SSID/şifre/kanalın **değişmediğini** doğrulayın.
+5. (İsteğe bağlı) `=1` ile Controller'ın ayarının uygulanıp uygulanmadığını ve
+   `wifi reload` ile eski hâle dönüldüğünü doğrulayın.
+6. `free`, `df -h /overlay` ve `top` ile bellek/depolama ve CPU yükünü ölçün.
+7. Yeniden başlatma sonrası servisin yalnızca `enabled=1` iken açıldığını doğrulayın.
+8. Kaldırma ve geri dönüş prosedürünü deneyin.

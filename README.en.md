@@ -6,6 +6,8 @@
 [![Shell](https://img.shields.io/badge/Shell-technology-555.svg)](https://github.com/krotname/openwrt-prplmesh-easymesh/search?l=Shell)
 [![Makefile](https://img.shields.io/badge/Makefile-technology-555.svg)](https://github.com/krotname/openwrt-prplmesh-easymesh/search?l=Makefile)
 
+**Experimental MT7621 (Zyxel Multy M1) agent-only and controller+agent APKs: [Turkish guide](docs/mt7621-experimental.tr.md)** (not validated on hardware)
+
 **[Published Russian article on Habr](https://habr.com/ru/articles/1061592/)** · **[Install guide: English](docs/install-en.md) / [Russian](docs/install-ru.md)** · **[Latest binary release](https://github.com/krotname/openwrt-prplmesh-easymesh/releases/latest)**
 
 ![Three access points connected by Ethernet in one expandable LAN](assets/hero-wired-easymesh.png)

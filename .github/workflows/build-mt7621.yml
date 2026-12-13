@@ -1,4 +1,4 @@
-name: Build MT7621 EasyMesh APK
+name: Build MT7621 EasyMesh APKs (experimental)
 
 on:
   workflow_dispatch:
@@ -6,8 +6,10 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/build-mt7621.yml'
-      - 'scripts/build-revision-2.sh'
-      - 'package/prplmesh-stock/**'
+      - 'scripts/build-mt7621.sh'
+      - 'scripts/collect-mt7621.sh'
+      - 'package/prplmesh-mt7621-agent/**'
+      - 'package/prplmesh-mt7621-full/**'
 
 permissions:
   contents: read
@@ -31,14 +33,13 @@ jobs:
       - name: Install native x86-64 host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential git curl wget ca-certificates python3 python3-dev python3-setuptools python3-yaml cmake ninja-build pkg-config gawk flex bison gettext libncurses-dev libssl-dev zlib1g-dev unzip rsync file zstd xz-utils patch ccache
+          sudo apt-get install -y build-essential git curl wget ca-certificates python3 python3-dev python3-setuptools python3-yaml cmake ninja-build pkg-config gawk flex bison gettext libncurses-dev libssl-dev zlib1g-dev unzip rsync file zstd xz-utils patch
           /usr/bin/python3 -c 'import yaml.constructor'
-          uname -m
-          nproc
-          free -h
-          df -h
           test "$(uname -m)" = x86_64
-          bash -n scripts/build-revision-2.sh
+          bash -n scripts/build-mt7621.sh scripts/collect-mt7621.sh
+
+      - name: Static recipe checks
+        run: bash tests/verify-mt7621.sh
 
       - name: Download and verify official SDK
         run: |
@@ -48,43 +49,41 @@ jobs:
       - name: Prepare dependencies
         run: |
           set -o pipefail
-          bash scripts/build-revision-2.sh "$RUNNER_TEMP/$SDK" "$RUNNER_TEMP/mt7621-build" "$(nproc)" prepare 2>&1 | tee "$RUNNER_TEMP/prepare.log"
+          bash scripts/build-mt7621.sh "$RUNNER_TEMP/$SDK" "$RUNNER_TEMP/mt7621-build" "$(nproc)" prepare 2>&1 | tee "$RUNNER_TEMP/prepare.log"
 
-      - name: Cross-compile package
+      - name: Cross-compile both package variants
         run: |
           set -o pipefail
-          bash scripts/build-revision-2.sh "$RUNNER_TEMP/$SDK" "$RUNNER_TEMP/mt7621-build" "$(nproc)" compile 2>&1 | tee "$RUNNER_TEMP/compile.log"
+          bash scripts/build-mt7621.sh "$RUNNER_TEMP/$SDK" "$RUNNER_TEMP/mt7621-build" "$(nproc)" compile 2>&1 | tee "$RUNNER_TEMP/compile.log"
 
-      - name: Collect experimental APK and built dependencies
+      - name: Collect packages, hashes, sizes and ELF checks
         run: |
-          set -euo pipefail
-          mkdir -p dist/dependencies
           sdk=$(find "$RUNNER_TEMP/mt7621-build" -mindepth 1 -maxdepth 1 -type d)
-          mapfile -t main < <(find "$sdk/bin/packages" -type f -name 'prplmesh-stock-6.0.1-r3.apk')
-          test "${#main[@]}" -eq 1
-          case "${main[0]}" in */mipsel_24kc/*) ;; *) echo "Unexpected package architecture path"; exit 1;; esac
-          cp "${main[0]}" dist/
-          find "$sdk/bin/packages" -type f -name '*.apk' ! -name 'prplmesh-stock-6.0.1-r3.apk' -exec cp -t dist/dependencies/ {} +
-          {
-            echo "Source commit: $GITHUB_SHA"
-            echo "Target: ramips/mt7621; mipsel_24kc; OpenWrt 25.12.6"
-            echo "SDK SHA256: $SDK_SHA256"
-            echo "Experimental: device and Huawei interoperability not validated."
-            echo "Dependencies are reference artifacts; do not blindly install or replace system libraries."
-            echo "Package sizes (bytes):"
-            find dist -type f -name '*.apk' -printf '%s %P\n' | sort
-            echo "Built ELF files:"
-            find "$sdk/build_dir/target-mipsel_24kc_musl/prplMesh-6.0.1/ipkg-install/opt/prplmesh" -type f -exec file {} + | grep ELF || true
-          } > dist/BUILD-INFO.txt
-          (cd dist && find . -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
-          cat dist/BUILD-INFO.txt
-          cat dist/SHA256SUMS
+          bash scripts/collect-mt7621.sh "$sdk" dist
+          cat dist/agent-only/BUILD-INFO.txt dist/agent-only/SHA256SUMS
+          cat dist/controller-agent/BUILD-INFO.txt dist/controller-agent/SHA256SUMS
 
-      - name: Upload experimental package
+      - name: Upload agent-only package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: experimental-prplmesh-6.0.1-mipsel_24kc-openwrt-25.12.6
-          path: dist/
+          name: experimental-prplmesh-mt7621-agent-only-mipsel_24kc-openwrt-25.12.6
+          path: dist/agent-only/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload controller + agent package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: experimental-prplmesh-mt7621-controller-agent-mipsel_24kc-openwrt-25.12.6
+          path: dist/controller-agent/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload reference dependencies (do not install blindly)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: reference-dependencies-mipsel_24kc-openwrt-25.12.6
+          path: dist/dependencies/
           if-no-files-found: error
           retention-days: 14
 
