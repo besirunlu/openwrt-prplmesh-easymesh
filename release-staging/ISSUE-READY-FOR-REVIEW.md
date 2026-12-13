@@ -1,6 +1,6 @@
 ## Summary
 
-Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6 / `ramips/mt7621` / `mipsel_24kc`** (Zyxel Multy M1), in two variants: **agent-only** and **controller + agent**. Revision **r4** adds opt-in WSC interoperability switches after r3 hardware testing (r3 fixed the bridge/wired-backhaul blocker found with r2: backhaul now reaches OPERATIONAL and the Huawei UI shows the Zyxel as Agent). Remaining blocker: no WSC M2 is received. Controller-driven Wi-Fi configuration stays **disabled by default**. Only the first hardware test of r2 has been done; r4 is not yet validated on hardware.
+Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6 / `ramips/mt7621` / `mipsel_24kc`** (Zyxel Multy M1), in two variants: **agent-only** and **controller + agent**. Revision **r4** adds opt-in WSC interoperability switches after r3 hardware testing (r3 fixed the bridge/wired-backhaul blocker found with r2: backhaul now reaches OPERATIONAL and the Huawei UI shows the Zyxel as Agent). Remaining blocker: no WSC M2 is received. Controller-driven Wi-Fi configuration stays **disabled by default**. r2 and r3 were hardware-tested; r4 is not yet validated on hardware.
 
 - **Final commit (built by CI):** `e22f7236377c215faab1d8fdf379a8188d12514e`
 - Package revision: `6.0.1-r4`
@@ -49,7 +49,7 @@ Artifacts of the build run above (separate per variant; reference dependencies a
 
 ## Known risks
 
-- No validation of r3 on hardware; no validation against Huawei controller firmware beyond the r2 observation that it shows the Role as Controller.
+- No validation of r4 on hardware. On r3 the Huawei UI shows the Zyxel as Agent and 1905.1 topology works, but WSC M2 has not been observed, so autoconfiguration is not working yet.
 - The `RELOAD_CONFIG` path (`apply_controller_wifi_config=1`) is untested.
 - Whether stock `wpad-mbedtls` honours the `multi_ap=` settings written by the agent is unverified.
 - Builds are not bit-reproducible (timestamps).
