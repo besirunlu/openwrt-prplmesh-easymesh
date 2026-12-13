@@ -36,7 +36,7 @@ for dir in "$agent" "$full"; do
     # The bridge and the wired backhaul port are independent; the port must not be the bridge.
     grep -q "option bridge_iface 'br-lan'" "$config"
     grep -q "option backhaul_wire_iface 'wan'" "$config"
-    grep -qxF 'PKG_RELEASE:=6' "$dir/Makefile"
+    grep -qxF 'PKG_RELEASE:=7' "$dir/Makefile"
     # shellcheck disable=SC2016
     grep -qF '/brif/$wire' "$dir/files/prplmesh.init"
     [[ -f "$dir/patches/140-separate-bridge-and-wired-backhaul.patch" ]]
@@ -44,6 +44,7 @@ for dir in "$agent" "$full"; do
     [[ -f "$dir/patches/160-wsc-interop-options.patch" ]]
     [[ -f "$dir/patches/170-wsc-controller-mac-override.patch" ]]
     [[ -f "$dir/patches/180-nl80211-client-discovery-and-metrics.patch" ]]
+    [[ -f "$dir/patches/190-passive-station-metrics-and-steering-safety.patch" ]]
     # The controller MAC override is a diagnostic experiment and must be off by default.
     grep -q "option wsc_controller_mac_override ''" "$config"
     # Experimental interop switches default to the unmodified upstream behaviour.
@@ -78,7 +79,7 @@ fi
 cmp "$agent/patches/130-stock-hostapd-reload-config.patch" \
     "$full/patches/130-stock-hostapd-reload-config.patch"
 
-for p in 140-separate-bridge-and-wired-backhaul 150-quiet-non-multiap-bss-log 160-wsc-interop-options 170-wsc-controller-mac-override 180-nl80211-client-discovery-and-metrics; do
+for p in 140-separate-bridge-and-wired-backhaul 150-quiet-non-multiap-bss-log 160-wsc-interop-options 170-wsc-controller-mac-override 180-nl80211-client-discovery-and-metrics 190-passive-station-metrics-and-steering-safety; do
     cmp "$agent/patches/$p.patch" "$full/patches/$p.patch"
 done
 

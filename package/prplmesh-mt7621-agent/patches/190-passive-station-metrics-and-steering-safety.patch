@@ -1,0 +1,1322 @@
+--- a/common/beerocks/bwl/nl80211/hostapd_sta_reply.h
++++ b/common/beerocks/bwl/nl80211/hostapd_sta_reply.h
+@@ -10,6 +10,7 @@
+ #include <cstdint>
+ #include <cstdlib>
+ #include <string>
++#include <vector>
+ 
+ namespace bwl {
+ namespace nl80211 {
+@@ -30,6 +31,45 @@
+     int aid                = -1;
+     int64_t connected_time = -1;
+ 
++    // Capability Information field (hostapd "capability=0x...") or -1 when not reported
++    int capability_info = -1;
++    // Extended Capabilities octets (hostapd "ext_capab=<hex>"), only when the build reports them
++    bool has_ext_capab = false;
++    std::vector<uint8_t> ext_capab;
++
++    bool has_flag(const char *name) const
++    {
++        return has_flags && flags.find(name) != std::string::npos;
++    }
++
++    /**
++     * Radio Measurement (802.11k RRM) bit of the Capability Information field.
++     * @return 1 when set, 0 when clear, -1 when hostapd did not report the field.
++     */
++    int rrm_capable() const
++    {
++        if (capability_info < 0) {
++            return -1;
++        }
++        return (capability_info & 0x1000) ? 1 : 0;
++    }
++
++    /**
++     * BSS Transition (802.11v BTM) bit (bit 19) of the Extended Capabilities element.
++     * @return 1 when set, 0 when clear, -1 when hostapd did not report the element.
++     * An element shorter than 3 octets means the bit is clear (the element is truncated).
++     */
++    int btm_capable() const
++    {
++        if (!has_ext_capab) {
++            return -1;
++        }
++        if (ext_capab.size() < 3) {
++            return 0;
++        }
++        return (ext_capab[2] & 0x08) ? 1 : 0;
++    }
++
+     /**
+      * True when hostapd reports the station as associated. Stations that only authenticated
+      * (flags without [ASSOC]) are not clients of the BSS yet and must not be reported.
+@@ -104,6 +144,29 @@
+             out.aid = std::atoi(val.c_str());
+         } else if (key == "connected_time") {
+             out.connected_time = std::atoll(val.c_str());
++        } else if (key == "capability") {
++            char *end   = nullptr;
++            const long v = std::strtol(val.c_str(), &end, 0);
++            if (end != val.c_str() && v >= 0 && v <= 0xFFFF) {
++                out.capability_info = int(v);
++            }
++        } else if (key == "ext_capab") {
++            std::vector<uint8_t> bytes;
++            bool ok = (val.size() % 2) == 0;
++            for (size_t i = 0; ok && i < val.size(); i += 2) {
++                char *end        = nullptr;
++                const std::string byte = val.substr(i, 2);
++                const long v     = std::strtol(byte.c_str(), &end, 16);
++                if (end == byte.c_str() || *end != 0) {
++                    ok = false;
++                    break;
++                }
++                bytes.push_back(uint8_t(v));
++            }
++            if (ok && !bytes.empty()) {
++                out.ext_capab     = bytes;
++                out.has_ext_capab = true;
++            }
+         }
+     }
+     return !first;
+--- a/common/beerocks/bwl/nl80211/sta_measurement.h
++++ b/common/beerocks/bwl/nl80211/sta_measurement.h
+@@ -0,0 +1,101 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef _BWL_NL80211_STA_MEASUREMENT_H_
++#define _BWL_NL80211_STA_MEASUREMENT_H_
++
++#include <cstdint>
++#include <cstring>
++
++namespace bwl {
++namespace nl80211 {
++
++/**
++ * Pure helpers used to turn NL80211_CMD_GET_STATION data into passive, driver-reported
++ * measurements. They carry no state so they can be unit-tested on the host.
++ */
++
++/** Plausible range of a signal strength reported by a driver, in dBm. */
++constexpr int kMinValidSignalDbm = -120;
++constexpr int kMaxValidSignalDbm = -1;
++
++/**
++ * Maximum time since the last activity of a station for its driver-reported signal to be
++ * considered a current measurement. A longer idle time means the value is the last one seen
++ * long ago.
++ */
++constexpr uint32_t kMaxSignalAgeMs = 30000;
++
++/** NL80211_STA_INFO_SIGNAL is an s8 dBm value; 0 and positive values are not RSSI. */
++inline bool is_valid_signal_dbm(int signal_dbm)
++{
++    return signal_dbm >= kMinValidSignalDbm && signal_dbm <= kMaxValidSignalDbm;
++}
++
++/**
++ * Choose the signal to report: the last-frame signal when valid, otherwise the average.
++ * @return true and set @a out when one of them is valid.
++ */
++inline bool select_signal_dbm(bool has_signal, int8_t signal, bool has_avg, int8_t signal_avg,
++                              int8_t &out)
++{
++    if (has_signal && is_valid_signal_dbm(signal)) {
++        out = signal;
++        return true;
++    }
++    if (has_avg && is_valid_signal_dbm(signal_avg)) {
++        out = signal_avg;
++        return true;
++    }
++    return false;
++}
++
++/**
++ * A signal is current when the station was active recently. When the driver gives no
++ * inactive time the age is unknown and the signal is accepted.
++ */
++inline bool is_signal_current(bool has_inactive_time, uint32_t inactive_time_ms)
++{
++    return !has_inactive_time || inactive_time_ms <= kMaxSignalAgeMs;
++}
++
++/**
++ * Bitrate in units of 100 kbps. NL80211_RATE_INFO_BITRATE32 is preferred over the 16 bit
++ * NL80211_RATE_INFO_BITRATE; both are already in 100 kbps. The result saturates at 65535
++ * (6.5 Gbps), the range of the 16 bit field the rest of the stack uses.
++ * @return false when the driver reported no rate.
++ */
++inline bool bitrate_100kbps(bool has32, uint32_t rate32, bool has16, uint16_t rate16,
++                            uint16_t &out)
++{
++    uint32_t rate = 0;
++    if (has32 && rate32 > 0) {
++        rate = rate32;
++    } else if (has16 && rate16 > 0) {
++        rate = rate16;
++    } else {
++        return false;
++    }
++    out = rate > 0xFFFF ? uint16_t(0xFFFF) : uint16_t(rate);
++    return true;
++}
++
++/**
++ * Delta between two readings of a cumulative counter. A reading below the previous one
++ * means the counter was reset or wrapped (new association): the new value is the delta.
++ */
++inline uint64_t counter_delta(uint64_t previous, uint64_t current)
++{
++    return current >= previous ? current - previous : current;
++}
++
++/** Exact MAC comparison of the station returned by the kernel with the one requested. */
++inline bool mac_equals(const uint8_t *a, const uint8_t *b) { return std::memcmp(a, b, 6) == 0; }
++
++} // namespace nl80211
++} // namespace bwl
++
++#endif // _BWL_NL80211_STA_MEASUREMENT_H_
+--- a/common/beerocks/bwl/nl80211/mon_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/mon_wlan_hal_nl80211.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <bcl/beerocks_utils.h>
+ #include <bcl/network/network_utils.h>
++#include "sta_measurement.h"
+ #include <bwl/key_value_parser.h>
+ 
+ #include <easylogging++.h>
+@@ -163,6 +164,9 @@
+     stats_policy[NL80211_STA_INFO_RX_PACKETS]    = {NLA_U32, 0, 0};
+     stats_policy[NL80211_STA_INFO_TX_PACKETS]    = {NLA_U32, 0, 0};
+     stats_policy[NL80211_STA_INFO_SIGNAL]        = {NLA_U8, 0, 0};
++    stats_policy[NL80211_STA_INFO_SIGNAL_AVG]    = {NLA_U8, 0, 0};
++    stats_policy[NL80211_STA_INFO_RX_BYTES64]    = {NLA_U64, 0, 0};
++    stats_policy[NL80211_STA_INFO_TX_BYTES64]    = {NLA_U64, 0, 0};
+     stats_policy[NL80211_STA_INFO_T_OFFSET]      = {NLA_U64, 0, 0};
+     stats_policy[NL80211_STA_INFO_TX_BITRATE]    = {NLA_NESTED, 0, 0};
+     stats_policy[NL80211_STA_INFO_RX_BITRATE]    = {NLA_NESTED, 0, 0};
+@@ -189,12 +193,22 @@
+     rate_policy[NL80211_RATE_INFO_160_MHZ_WIDTH]   = {NLA_FLAG, 0, 0};
+     rate_policy[NL80211_RATE_INFO_SHORT_GI]        = {NLA_FLAG, 0, 0};
+ 
++    // Validity is per sample: nothing is valid until the driver answered for this exact station
++    sta_stats.signal_valid        = false;
++    sta_stats.signal_current      = false;
++    sta_stats.tx_rate_valid       = false;
++    sta_stats.rx_rate_valid       = false;
++    sta_stats.inactive_time_valid = false;
++    sta_stats.inactive_time_ms    = 0;
++
++    bool station_matched = false;
++    const auto requested_mac = tlvf::mac_from_string(sta_mac);
++
+     auto ret = send_nl80211_msg(
+         NL80211_CMD_GET_STATION, 0,
+         // Create the message
+         [&](struct nl_msg *msg) -> bool {
+-            auto mac = tlvf::mac_from_string(sta_mac);
+-            nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, mac.oct);
++            nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, requested_mac.oct);
+             return true;
+         },
+         // Handle the reponse
+@@ -213,6 +227,16 @@
+                 return false;
+             }
+ 
++            // The reply must describe exactly the station that was asked for
++            if (!tb[NL80211_ATTR_MAC] || nla_len(tb[NL80211_ATTR_MAC]) != ETH_ALEN ||
++                !mac_equals(static_cast<const uint8_t *>(nla_data(tb[NL80211_ATTR_MAC])),
++                            requested_mac.oct)) {
++                LOG(WARNING) << "GET_STATION reply on " << vap_iface_name
++                             << " is not for the requested station " << sta_mac << ", ignoring";
++                return false;
++            }
++            station_matched = true;
++
+             // Parse nested station stats
+             if (nla_parse_nested(sinfo, NL80211_STA_INFO_MAX, tb[NL80211_ATTR_STA_INFO],
+                                  stats_policy)) {
+@@ -220,11 +244,35 @@
+                 return false;
+             }
+ 
+-            // RX RSSI
+-            if (sinfo[NL80211_STA_INFO_SIGNAL]) {
+-                int8_t signal = int8_t(nla_get_u8(sinfo[NL80211_STA_INFO_SIGNAL]));
+-                sta_stats.rx_rssi_watt += pow(10, (signal / 10.0));
+-                sta_stats.rx_rssi_watt_samples_cnt++;
++            // Inactive time: how long ago the station was last active (milliseconds)
++            if (sinfo[NL80211_STA_INFO_INACTIVE_TIME]) {
++                sta_stats.inactive_time_ms = nla_get_u32(sinfo[NL80211_STA_INFO_INACTIVE_TIME]);
++                sta_stats.inactive_time_valid = true;
++            }
++
++            // RX RSSI: signed dBm (s8 sent in an u8 attribute). Only plausible values taken
++            // from a station that was recently active count as a measurement.
++            {
++                int8_t signal_dbm = 0;
++                if (select_signal_dbm(sinfo[NL80211_STA_INFO_SIGNAL] != nullptr,
++                                      sinfo[NL80211_STA_INFO_SIGNAL]
++                                          ? int8_t(nla_get_u8(sinfo[NL80211_STA_INFO_SIGNAL]))
++                                          : int8_t(0),
++                                      sinfo[NL80211_STA_INFO_SIGNAL_AVG] != nullptr,
++                                      sinfo[NL80211_STA_INFO_SIGNAL_AVG]
++                                          ? int8_t(nla_get_u8(sinfo[NL80211_STA_INFO_SIGNAL_AVG]))
++                                          : int8_t(0),
++                                      signal_dbm)) {
++                    sta_stats.signal_valid = true;
++                    sta_stats.signal_current =
++                        is_signal_current(sta_stats.inactive_time_valid, sta_stats.inactive_time_ms);
++                    if (sta_stats.signal_current) {
++                        sta_stats.rx_rssi_watt += pow(10, (signal_dbm / 10.0));
++                        sta_stats.rx_rssi_watt_samples_cnt++;
++                    }
++                } else {
++                    LOG(DEBUG) << "No valid signal for " << sta_mac << " on " << vap_iface_name;
++                }
+             }
+ 
+             // RX SNR is not supported
+@@ -241,11 +289,19 @@
+                     return;
+                 }
+ 
+-                //rate is returned with unit 100kbps
+-                if (rinfo[NL80211_RATE_INFO_BITRATE32])
+-                    rate = nla_get_u32(rinfo[NL80211_RATE_INFO_BITRATE32]);
+-                else if (rinfo[NL80211_RATE_INFO_BITRATE])
+-                    rate = nla_get_u16(rinfo[NL80211_RATE_INFO_BITRATE]);
++                // rate is returned in units of 100 kbps (BITRATE32 preferred over BITRATE)
++                uint16_t rate16 = 0;
++                if (bitrate_100kbps(rinfo[NL80211_RATE_INFO_BITRATE32] != nullptr,
++                                    rinfo[NL80211_RATE_INFO_BITRATE32]
++                                        ? nla_get_u32(rinfo[NL80211_RATE_INFO_BITRATE32])
++                                        : 0,
++                                    rinfo[NL80211_RATE_INFO_BITRATE] != nullptr,
++                                    rinfo[NL80211_RATE_INFO_BITRATE]
++                                        ? nla_get_u16(rinfo[NL80211_RATE_INFO_BITRATE])
++                                        : uint16_t(0),
++                                    rate16)) {
++                    rate = rate16;
++                }
+ 
+                 bw = beerocks::BANDWIDTH_20;
+                 if (rinfo[NL80211_RATE_INFO_40_MHZ_WIDTH]) {
+@@ -267,6 +323,7 @@
+             if (sinfo[NL80211_STA_INFO_TX_BITRATE]) {
+                 parse_bitrate_func(sinfo[NL80211_STA_INFO_TX_BITRATE], rate, bw);
+                 sta_stats.tx_phy_rate_100kb = rate;
++                sta_stats.tx_rate_valid     = (rate > 0);
+                 sta_stats.dl_bandwidth      = bw;
+             }
+ 
+@@ -274,26 +331,29 @@
+             if (sinfo[NL80211_STA_INFO_RX_BITRATE]) {
+                 parse_bitrate_func(sinfo[NL80211_STA_INFO_RX_BITRATE], rate, bw);
+                 sta_stats.rx_phy_rate_100kb = rate;
++                sta_stats.rx_rate_valid     = (rate > 0);
+             }
+ 
+             // Traffic values calculations helper function
+             auto calc_curr_traffic = [](uint64_t val, uint64_t &total, uint32_t &curr) {
+-                if (val >= total) {
+-                    curr = val - total;
+-                } else {
+-                    curr = val;
+-                }
++                curr  = uint32_t(counter_delta(total, val));
+                 total = val;
+             };
+ 
+             // TX Bytes
+-            if (sinfo[NL80211_STA_INFO_TX_BYTES]) {
++            if (sinfo[NL80211_STA_INFO_TX_BYTES64]) {
++                calc_curr_traffic(nla_get_u64(sinfo[NL80211_STA_INFO_TX_BYTES64]),
++                                  sta_stats.tx_bytes_cnt, sta_stats.tx_bytes);
++            } else if (sinfo[NL80211_STA_INFO_TX_BYTES]) {
+                 calc_curr_traffic(nla_get_u32(sinfo[NL80211_STA_INFO_TX_BYTES]),
+                                   sta_stats.tx_bytes_cnt, sta_stats.tx_bytes);
+             }
+ 
+             // RX Bytes
+-            if (sinfo[NL80211_STA_INFO_RX_BYTES]) {
++            if (sinfo[NL80211_STA_INFO_RX_BYTES64]) {
++                calc_curr_traffic(nla_get_u64(sinfo[NL80211_STA_INFO_RX_BYTES64]),
++                                  sta_stats.rx_bytes_cnt, sta_stats.rx_bytes);
++            } else if (sinfo[NL80211_STA_INFO_RX_BYTES]) {
+                 calc_curr_traffic(nla_get_u32(sinfo[NL80211_STA_INFO_RX_BYTES]),
+                                   sta_stats.rx_bytes_cnt, sta_stats.rx_bytes);
+             }
+@@ -325,11 +385,20 @@
+         },
+         vap_iface_name);
+ 
+-    if (!ret) {
++    if (!ret || !station_matched) {
+         LOG(ERROR) << "Failed updating stats for station: " << sta_mac;
++        sta_stats.signal_valid = false;
+         return false;
+     }
+ 
++    LOG(DEBUG) << "STA " << sta_mac << " on " << vap_iface_name
++               << ": signal_valid=" << int(sta_stats.signal_valid)
++               << " current=" << int(sta_stats.signal_current)
++               << " inactive_ms=" << sta_stats.inactive_time_ms
++               << " tx_rate_100kb=" << sta_stats.tx_phy_rate_100kb
++               << " rx_rate_100kb=" << sta_stats.rx_phy_rate_100kb
++               << " tx_bytes=" << sta_stats.tx_bytes_cnt << " rx_bytes=" << sta_stats.rx_bytes_cnt;
++
+     return true;
+ }
+ 
+--- a/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.h
++++ b/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.h
+@@ -147,6 +147,14 @@
+      */
+     void push_existing_client_event(int vap_id, const std::string &mac);
+ 
++    /**
++     * @brief Add the capabilities that the stock hostapd STA entry really reports (802.11k RRM
++     * from the Capability Information field, 802.11v BTM from the Extended Capabilities when the
++     * hostapd build prints them). Nothing is added when hostapd does not report a value.
++     */
++    void add_hostapd_reported_capabilities(int vap_id, const std::string &mac,
++                                           beerocks::message::sRadioCapabilities &caps);
++
+     // Unassociated measurement state variables
+     std::chrono::steady_clock::time_point m_unassoc_measure_start;
+     int m_unassoc_measure_window_size = 0;
+--- a/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.cpp
+@@ -12,6 +12,7 @@
+ #include <bcl/network/network_utils.h>
+ #include <bcl/son/son_assoc_frame_utils.h>
+ #include <bcl/son/son_wireless_utils.h>
++#include "hostapd_sta_reply.h"
+ #include <bwl/key_value_parser.h>
+ #include <cmath>
+ #include <cstdlib>
+@@ -1339,6 +1340,39 @@
+     return true;
+ }
+ 
++void ap_wlan_hal_nl80211::add_hostapd_reported_capabilities(
++    int vap_id, const std::string &mac, beerocks::message::sRadioCapabilities &caps)
++{
++    auto vap_it = m_radio_info.available_vaps.find(vap_id);
++    if (vap_it == m_radio_info.available_vaps.end() || vap_it->second.bss.empty()) {
++        return;
++    }
++
++    std::string reply;
++    if (!wpa_ctrl_request_text("STA " + mac, vap_it->second.bss, reply)) {
++        LOG(DEBUG) << "hostapd has no station entry for " << mac << " on " << vap_it->second.bss;
++        return;
++    }
++    sHostapdStaReply sta;
++    if (!parse_hostapd_sta_reply(reply, sta) || sta.mac != mac) {
++        return;
++    }
++
++    // Only values hostapd really reports are used. Everything else stays unknown (not "no").
++    const int rrm = sta.rrm_capable();
++    if (rrm >= 0) {
++        caps.rrm_supported = uint8_t(rrm);
++    }
++    const int btm = sta.btm_capable();
++    if (btm >= 0) {
++        caps.btm_supported = uint8_t(btm);
++        // "valid" tells the agent that btm_supported is known although there is no frame
++        caps.valid = 1;
++    }
++    LOG(DEBUG) << "hostapd capabilities of " << mac << ": rrm=" << rrm << " btm=" << btm
++               << " (-1 = not reported)";
++}
++
+ void ap_wlan_hal_nl80211::push_existing_client_event(int vap_id, const std::string &mac)
+ {
+     auto vap_it = m_radio_info.available_vaps.find(vap_id);
+@@ -1365,6 +1399,8 @@
+         (son::wireless_utils::which_freq_type(m_radio_info.vht_center_freq) ==
+          beerocks::eFreqType::FREQ_24G);
+ 
++    add_hostapd_reported_capabilities(vap_id, mac, msg->params.capabilities);
++
+     LOG(DEBUG) << "Existing client " << mac << " found on vap_id " << vap_id;
+     event_queue_push(Event::STA_Connected, msg_buff);
+ }
+@@ -1487,15 +1523,22 @@
+             }
+         }
+ 
+-        auto assoc_frame = assoc_frame::AssocReqFrame::parse(
+-            msg->params.association_frame, msg->params.association_frame_length, assoc_frame_type);
+-
+-        auto res = son::assoc_frame_utils::get_station_capabilities_from_assoc_frame(
+-            assoc_frame, msg->params.capabilities);
+-        if (!res) {
+-            LOG(ERROR) << "Failed to get station capabilities.";
++        if (msg->params.association_frame_length == 0) {
++            // No frame: the capabilities cannot come from it and are not invented. Take what the
++            // hostapd station entry itself reports (if anything).
++            add_hostapd_reported_capabilities(vap_id, src_mac, msg->params.capabilities);
+         } else {
+-            son::wireless_utils::print_station_capabilities(msg->params.capabilities);
++            auto assoc_frame = assoc_frame::AssocReqFrame::parse(
++                msg->params.association_frame, msg->params.association_frame_length,
++                assoc_frame_type);
++
++            auto res = son::assoc_frame_utils::get_station_capabilities_from_assoc_frame(
++                assoc_frame, msg->params.capabilities);
++            if (!res) {
++                LOG(ERROR) << "Failed to get station capabilities.";
++            } else {
++                son::wireless_utils::print_station_capabilities(msg->params.capabilities);
++            }
+         }
+ 
+         // Add the message to the queue
+--- a/common/beerocks/bwl/include/bwl/mon_wlan_hal_types.h
++++ b/common/beerocks/bwl/include/bwl/mon_wlan_hal_types.h
+@@ -145,6 +145,16 @@
+     // uint8_t  rx_load_percent_prev=0;
+     uint8_t dl_bandwidth = 0; //beerocks::eWiFiBandwidth
+     sAffiliatedStaStats affiliated_sta_stats;
++
++    // Validity of the last passive, driver-reported sample (set by the HAL on every update).
++    // A sample is "valid" only when the driver returned a plausible value for the exact
++    // requested station; it is "current" when the station was recently active.
++    bool signal_valid         = false;
++    bool signal_current       = false;
++    bool tx_rate_valid        = false;
++    bool rx_rate_valid        = false;
++    bool inactive_time_valid  = false;
++    uint32_t inactive_time_ms = 0;
+ };
+ 
+ struct sStaExtendedStats {
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor_db.h
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor_db.h
+@@ -103,6 +103,12 @@
+ 
+         int8_t rx_rssi_prev            = beerocks::RSSI_INVALID;
+         int8_t rx_rssi_curr            = beerocks::RSSI_INVALID;
++        // rx_rssi_curr is a plausible, current, driver-reported (passive) value
++        bool rx_rssi_valid = false;
++        std::chrono::steady_clock::time_point rx_rssi_time = {};
++        // number of valid samples in the current window (rates are averaged over these)
++        uint8_t tx_rate_samples = 0;
++        uint8_t rx_rate_samples = 0;
+         int8_t rx_snr_curr             = beerocks::SNR_INVALID;
+         uint16_t tx_phy_rate_100kb_avg = 0;
+         uint16_t tx_phy_rate_100kb_min = 0;
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor_db.cpp
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor_db.cpp
+@@ -223,6 +223,8 @@
+     m_sta_stats.rx_phy_rate_100kb_min              = 0;
+     m_sta_stats.tx_phy_rate_100kb_acc              = 0;
+     m_sta_stats.rx_phy_rate_100kb_acc              = 0;
++    m_sta_stats.tx_rate_samples                    = 0;
++    m_sta_stats.rx_rate_samples                    = 0;
+ }
+ 
+ /////////////////////////////////////////////
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor.cpp
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "monitor.h"
++#include "passive_measurement.h"
+ 
+ #include <bcl/beerocks_cmdu_client_factory_factory.h>
+ #include <bcl/beerocks_timer_factory_impl.h>
+@@ -909,6 +910,11 @@
+         auto &sta_stats      = sta_node->get_stats();
+         bool is_read_unicast = false;
+ 
++        if (!vap_node) {
++            LOG(WARNING) << "STA " << sta_mac << " has no vap " << int(sta_node->get_vap_id());
++            continue;
++        }
++
+         // Skip stations that were already updated in the current cycle
+         if (sta_stats.last_update_time > m_sta_stats_polling_start_timestamp) {
+             continue;
+@@ -927,40 +933,55 @@
+         if (poll_cnt == 0) {
+             sta_node->reset_poll_data();
+         }
+-        sta_stats.poll_cnt++;
+ 
+         // Update unicast/gobal stats as per the config.
+         is_read_unicast = mon_db.get_clients_unicast_measurements();
+         if (!mon_wlan_hal->update_stations_stats(vap_node->get_iface(), sta_mac,
+                                                  sta_stats.hal_stats, is_read_unicast)) {
+             LOG(ERROR) << "Failed updating STA (" << sta_mac << ") statistics!";
++            if (poll_last && sta_stats.hal_stats.rx_rssi_watt_samples_cnt == 0) {
++                // No answer from the driver for the whole window: the last value is not a
++                // current measurement any more.
++                sta_stats.rx_rssi_curr  = beerocks::RSSI_INVALID;
++                sta_stats.rx_rssi_valid = false;
++            }
+             continue;
+         }
++        sta_stats.poll_cnt++;
+ 
+-        // Update TX Phy Rate min
+-        auto val = sta_stats.hal_stats.tx_phy_rate_100kb;
+-        if (poll_cnt == 0 || val < sta_stats.tx_phy_rate_100kb_min) {
+-            sta_stats.tx_phy_rate_100kb_min = val;
++        // Update TX Phy Rate min (only samples the driver reported)
++        if (sta_stats.hal_stats.tx_rate_valid) {
++            auto val = sta_stats.hal_stats.tx_phy_rate_100kb;
++            if (sta_stats.tx_rate_samples == 0 || val < sta_stats.tx_phy_rate_100kb_min) {
++                sta_stats.tx_phy_rate_100kb_min = val;
++            }
++            sta_stats.tx_phy_rate_100kb_acc += val;
++            sta_stats.tx_rate_samples++;
+         }
+-        sta_stats.tx_phy_rate_100kb_acc += val;
+ 
+         // Update RX Phy Rate min
+-        val = sta_stats.hal_stats.rx_phy_rate_100kb;
+-        if (poll_cnt == 0 || val < sta_stats.rx_phy_rate_100kb_min) {
+-            sta_stats.rx_phy_rate_100kb_min = val;
++        if (sta_stats.hal_stats.rx_rate_valid) {
++            auto val = sta_stats.hal_stats.rx_phy_rate_100kb;
++            if (sta_stats.rx_rate_samples == 0 || val < sta_stats.rx_phy_rate_100kb_min) {
++                sta_stats.rx_phy_rate_100kb_min = val;
++            }
++            sta_stats.rx_phy_rate_100kb_acc += val;
++            sta_stats.rx_rate_samples++;
+         }
+-        sta_stats.rx_phy_rate_100kb_acc += val;
+ 
+         if (poll_last) {
+-            // Update TX Phy Rate avg
++            // Update TX/RX Phy Rate avg (0 when the driver reported no rate in the window)
+             sta_stats.tx_phy_rate_100kb_avg =
+-                float(sta_stats.tx_phy_rate_100kb_acc) / float(sta_stats.poll_cnt);
+-
+-            // Update RX Phy Rate avg
++                sta_stats.tx_rate_samples
++                    ? float(sta_stats.tx_phy_rate_100kb_acc) / float(sta_stats.tx_rate_samples)
++                    : 0;
+             sta_stats.rx_phy_rate_100kb_avg =
+-                float(sta_stats.rx_phy_rate_100kb_acc) / float(sta_stats.poll_cnt);
++                sta_stats.rx_rate_samples
++                    ? float(sta_stats.rx_phy_rate_100kb_acc) / float(sta_stats.rx_rate_samples)
++                    : 0;
+ 
+-            // Update RSSI
++            // Update RSSI. Only plausible, current driver samples count; otherwise the value is
++            // invalid (never keep serving an old value as if it were current).
+             if (sta_stats.hal_stats.rx_rssi_watt_samples_cnt > 0) {
+                 float rssi_watt = sta_stats.hal_stats.rx_rssi_watt /
+                                   float(sta_stats.hal_stats.rx_rssi_watt_samples_cnt);
+@@ -968,10 +989,19 @@
+                 if (sta_stats.rx_rssi_curr != int8_t(rssi_db)) {
+                     sta_node->set_last_change_time();
+                 }
+-                sta_stats.rx_rssi_curr = int8_t(rssi_db);
++                sta_stats.rx_rssi_curr  = int8_t(rssi_db);
++                sta_stats.rx_rssi_valid = true;
++                sta_stats.rx_rssi_time  = std::chrono::steady_clock::now();
+                 //LOG(INFO)  << sta_mac << ", rx_rssi=" << int(rssi_db);
++            } else {
++                if (sta_stats.rx_rssi_valid) {
++                    LOG(DEBUG) << "STA " << sta_mac << ": no current RSSI sample in this window";
++                }
++                sta_stats.rx_rssi_curr  = beerocks::RSSI_INVALID;
++                sta_stats.rx_rssi_valid = false;
+             }
+ 
++            // The RSSI of the window (valid or not) is ready to be reported
+             sta_node->set_rx_rssi_ready(true);
+ 
+             // Update SNR
+@@ -1421,6 +1451,27 @@
+ 
+         sta_node->push_rx_rssi_request_id(beerocks_header->id());
+ 
++        // An active measurement probes the station with ARP and needs its IPv4 address. A bridged
++        // access point may not know it (DHCP is served elsewhere): never fake an active result.
++        const bool has_ipv4 = mon_rssi.resolve_sta_ipv4(sta_node);
++        const auto plan     = son::passive::plan_rssi_request(request->params().cross, has_ipv4);
++        if (plan != son::passive::eRssiRequestPlan::ACTIVE_ARP) {
++            if (request->params().cross) {
++                // The requester waits for the "measurement started" ack of cross requests
++                auto ack = message_com::create_vs_message<
++                    beerocks_message::cACTION_MONITOR_CLIENT_RX_RSSI_MEASUREMENT_CMD_RESPONSE>(
++                    cmdu_tx, beerocks_header->id());
++                if (ack) {
++                    ack->mac() = tlvf::mac_from_string(sta_mac);
++                    send_cmdu(cmdu_tx);
++                }
++            }
++            mon_rssi.send_passive_or_failed_response(sta_mac, sta_node,
++                                                     plan == son::passive::eRssiRequestPlan::
++                                                                  PASSIVE_RESPONSE);
++            break;
++        }
++
+         if (request->params().cross) {
+             sta_node->set_arp_burst(true);
+             if (sta_node->get_arp_state() != monitor_sta_node::IDLE) {
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor_rssi.cpp
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor_rssi.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "monitor_rssi.h"
++#include "passive_measurement.h"
+ 
+ #include <bcl/network/network_utils.h>
+ #include <easylogging++.h>
+@@ -93,6 +94,27 @@
+ 
+     uint16_t proto_type = (uint16_t)(((rx_buffer[12]) << 8) + rx_buffer[13]);
+     arphdr              = (network_utils::arp_hdr *)(rx_buffer + 6 + 6 + 2);
++
++    // Passive IPv4 discovery: the sender of any ARP request or reply tells the address it uses.
++    // Nothing is sent. Used only to enable active probing; Wi-Fi metrics do not depend on it.
++    if ((proto_type == ETH_P_ARP) && size_t(iLen) >= (6 + 6 + 2 + sizeof(network_utils::arp_hdr))) {
++        auto learn_node = mon_db->sta_find(tlvf::mac_to_string(arphdr->sender_mac));
++        if (learn_node) {
++            uint32_t ip_host = 0;
++            static_assert(sizeof(arphdr->sender_ip) == 4, "unexpected ARP sender ip size");
++            memcpy(&ip_host, &arphdr->sender_ip, 4);
++            ip_host = ntohl(ip_host);
++            if (son::passive::is_learnable_sender_ip(ip_host)) {
++                auto learned = network_utils::ipv4_to_string(arphdr->sender_ip);
++                if (learn_node->get_ipv4() != learned) {
++                    LOG(DEBUG) << "Learned IPv4 " << learned << " of STA " << learn_node->get_mac()
++                               << " from ARP";
++                    learn_node->set_ipv4(learned);
++                }
++            }
++        }
++    }
++
+     if ((proto_type != ETH_P_ARP) || (ntohs(arphdr->opcode) != ARPOP_REPLY)) {
+         // LOG(DEBUG) << "proto_type or arphdr->opcode are wrong type! proto_type=" << proto_type << " ETH_P_ARP= " << ETH_P_ARP << " arphdr->opcode=" << ntohs(arphdr->opcode);
+         return;
+@@ -212,7 +234,7 @@
+ 
+         if (arp_state == monitor_sta_node::IDLE) {
+             //LOG(DEBUG) << ">> monitor_sta_node::IDLE MAC: " << sta_mac;
+-            if (sta_stats.rx_rssi_curr != sta_stats.rx_rssi_prev) {
++            if (sta_stats.rx_rssi_valid && sta_stats.rx_rssi_curr != sta_stats.rx_rssi_prev) {
+                 if (sta_stats.rx_rssi_prev == beerocks::RSSI_INVALID) {
+                     sta_stats.rx_rssi_prev = sta_stats.rx_rssi_curr;
+                 }
+@@ -237,7 +259,12 @@
+                     notification->params().result.mac        = tlvf::mac_from_string(sta_mac);
+                     notification->params().rx_rssi           = sta_stats.rx_rssi_curr;
+                     notification->params().rx_snr            = sta_stats.rx_snr_curr;
+-                    notification->params().rx_packets        = 100; //dummy value
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++                    // Driver-reported (passive) value: not the result of an active probe
++                    notification->params().rx_packets = passive::kPassiveRxPackets;
++#else
++                    notification->params().rx_packets = 100; //dummy value
++#endif
+                     notification->params().rx_phy_rate_100kb = sta_stats.rx_phy_rate_100kb_min;
+                     notification->params().tx_phy_rate_100kb = sta_stats.tx_phy_rate_100kb_min;
+                     notification->params().vap_id            = sta_vap_id;
+@@ -249,7 +276,7 @@
+                                << " delta_val=" << int(delta_val);
+                 }
+             }
+-            if (!conf_disable_initiative_arp) {
++            if (!conf_disable_initiative_arp && passive::is_usable_ipv4(sta_node->get_ipv4())) {
+                 if (std::chrono::steady_clock::now() >=
+                     (sta_node->get_last_change_time() +
+                      std::chrono::milliseconds(mon_db->MONITOR_LAST_CHANGE_TIMEOUT_MSEC))) {
+@@ -388,9 +415,11 @@
+         }
+ 
+         response->params().result.mac        = tlvf::mac_from_string(sta_mac);
+-        response->params().rx_rssi           = sta_stats.rx_rssi_curr;
++        response->params().rx_rssi           = sta_stats.rx_rssi_valid ? sta_stats.rx_rssi_curr
++                                                                       : int8_t(beerocks::RSSI_INVALID);
+         response->params().rx_snr            = sta_stats.rx_snr_curr;
+-        response->params().rx_packets        = rx_packets;
++        // Without a valid driver RSSI the measurement did not succeed
++        response->params().rx_packets = sta_stats.rx_rssi_valid ? rx_packets : passive::kFailedRxPackets;
+         response->params().rx_phy_rate_100kb = sta_stats.rx_phy_rate_100kb_min;
+         response->params().tx_phy_rate_100kb = sta_stats.tx_phy_rate_100kb_min;
+         response->params().vap_id            = sta_node->get_vap_id();
+@@ -402,6 +431,63 @@
+     }
+     sta_node->clear_rx_rssi_request_id_list();
+ }
++
++bool monitor_rssi::resolve_sta_ipv4(monitor_sta_node *sta_node)
++{
++    if (!sta_node) {
++        return false;
++    }
++    if (passive::is_usable_ipv4(sta_node->get_ipv4())) {
++        return true;
++    }
++    auto arp_table = network_utils::get_arp_table();
++    if (arp_table) {
++        auto it = arp_table->find(sta_node->get_mac());
++        if (it != arp_table->end() && passive::is_usable_ipv4(it->second)) {
++            LOG(DEBUG) << "Found IPv4 " << it->second << " of STA " << sta_node->get_mac()
++                       << " in the ARP table";
++            sta_node->set_ipv4(it->second);
++            return true;
++        }
++    }
++    return false;
++}
++
++void monitor_rssi::send_passive_or_failed_response(const std::string &sta_mac,
++                                                   monitor_sta_node *sta_node, bool passive_allowed)
++{
++    const auto &sta_stats = sta_node->get_stats();
++    const auto values     = passive::passive_or_failed(passive_allowed && sta_stats.rx_rssi_valid,
++                                                   sta_stats.rx_rssi_curr);
++
++    for (auto request_id : sta_node->get_rx_rssi_request_id_list()) {
++        auto response = message_com::create_vs_message<
++            beerocks_message::cACTION_MONITOR_CLIENT_RX_RSSI_MEASUREMENT_RESPONSE>(cmdu_tx,
++                                                                                   request_id);
++        if (response == nullptr) {
++            LOG(ERROR)
++                << "Failed building ACTION_CONTROL_CLIENT_RX_RSSI_MEASUREMENT_RESPONSE message!";
++            break;
++        }
++
++        response->params().result.mac = tlvf::mac_from_string(sta_mac);
++        response->params().rx_rssi    = values.rx_rssi;
++        response->params().rx_snr     = sta_stats.rx_snr_curr;
++        response->params().rx_packets = values.rx_packets;
++        response->params().rx_phy_rate_100kb =
++            values.rx_rssi == passive::kRssiInvalid ? 0 : sta_stats.rx_phy_rate_100kb_min;
++        response->params().tx_phy_rate_100kb =
++            values.rx_rssi == passive::kRssiInvalid ? 0 : sta_stats.tx_phy_rate_100kb_min;
++        response->params().vap_id = sta_node->get_vap_id();
++
++        m_slave_client->send_cmdu(cmdu_tx);
++
++        LOG(DEBUG) << "RSSI_MEASUREMENT_RESPONSE (" << (values.rx_packets == 0 ? "passive" : "failed")
++                   << ", no active probe) sta_mac=" << sta_mac
++                   << " rx_rssi: " << int(values.rx_rssi) << " id=" << request_id;
++    }
++    sta_node->clear_rx_rssi_request_id_list();
++}
+ 
+ void monitor_rssi::monitor_idle_station(const std::string &sta_mac, monitor_sta_node *sta_node)
+ {
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor_rssi.h
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor_rssi.h
+@@ -34,6 +34,24 @@
+     void process();
+     void arp_recv();
+ 
++    /**
++     * @brief Find the IPv4 address of a station without sending anything: the address already
++     * known, else the kernel ARP table. The address is not required for the Wi-Fi metrics of an
++     * associated station, only for active ARP probing.
++     */
++    bool resolve_sta_ipv4(monitor_sta_node *sta_node);
++
++    /**
++     * @brief Answer the pending RX RSSI requests of a station without probing it.
++     *
++     * @param passive_allowed a local (same AP) request may be answered with the driver-reported
++     * RSSI, flagged as passive (rx_packets == 0). When false, or when there is no valid current
++     * RSSI, the answer is a failure (invalid RSSI, rx_packets == -1). An answer built here is
++     * never the result of an active measurement.
++     */
++    void send_passive_or_failed_response(const std::string &sta_mac, monitor_sta_node *sta_node,
++                                         bool passive_allowed);
++
+     int conf_rx_rssi_notification_delta_db      = 8;
+     int conf_rx_rssi_notification_threshold_dbm = -60;
+     bool conf_disable_initiative_arp            = false;
+--- a/agent/src/beerocks/fronthaul_manager/monitor/monitor_stats.cpp
++++ b/agent/src/beerocks/fronthaul_manager/monitor/monitor_stats.cpp
+@@ -211,8 +211,10 @@
+     // https://github.com/prplfoundation/prplMesh/issues/1195
+     bss_info.downlink_estimated_mac_data_rate_mbps = sta_stats.tx_phy_rate_100kb_avg / 10;
+     bss_info.uplink_estimated_mac_data_rate_mbps   = sta_stats.rx_phy_rate_100kb_avg / 10;
++    // RCPI 255: measurement not available (no valid, current driver sample)
+     bss_info.sta_measured_uplink_rcpi_dbm_enc =
+-        wireless_utils::convert_rcpi_from_rssi(sta_stats.rx_rssi_curr);
++        sta_stats.rx_rssi_valid ? wireless_utils::convert_rcpi_from_rssi(sta_stats.rx_rssi_curr)
++                                : uint8_t(beerocks::RCPI_INVALID);
+ 
+     LOG(DEBUG) << "Send ACTION_MONITOR_CLIENT_ASSOCIATED_STA_LINK_METRIC_RESPONSE "
+                << "for mac " << sta_metrics->sta_mac() << ", message_id = " << request.message_id;
+@@ -565,8 +567,10 @@
+     // https://github.com/prplfoundation/prplMesh/issues/1195
+     bss_info.downlink_estimated_mac_data_rate_mbps = sta_stats.tx_phy_rate_100kb_avg / 10;
+     bss_info.uplink_estimated_mac_data_rate_mbps   = sta_stats.rx_phy_rate_100kb_avg / 10;
++    // RCPI 255: measurement not available (no valid, current driver sample)
+     bss_info.sta_measured_uplink_rcpi_dbm_enc =
+-        wireless_utils::convert_rcpi_from_rssi(sta_stats.rx_rssi_curr);
++        sta_stats.rx_rssi_valid ? wireless_utils::convert_rcpi_from_rssi(sta_stats.rx_rssi_curr)
++                                : uint8_t(beerocks::RCPI_INVALID);
+ 
+     return true;
+ }
+--- a/agent/src/beerocks/fronthaul_manager/monitor/passive_measurement.h
++++ b/agent/src/beerocks/fronthaul_manager/monitor/passive_measurement.h
+@@ -0,0 +1,89 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef _MONITOR_PASSIVE_MEASUREMENT_H_
++#define _MONITOR_PASSIVE_MEASUREMENT_H_
++
++#include <cstdint>
++#include <string>
++
++namespace son {
++namespace passive {
++
++/**
++ * How an RX RSSI measurement request for an associated station is answered.
++ *
++ * An active measurement needs the station to answer probes (ARP) and therefore an IPv4 address.
++ * The Wi-Fi metrics the driver keeps for an associated station (nl80211 GET_STATION) do not.
++ * They must never be reported as the result of an active measurement.
++ */
++enum class eRssiRequestPlan {
++    ACTIVE_ARP,       // probe the station (it has an IPv4 address)
++    PASSIVE_RESPONSE, // answer a local request with the driver-reported value, flagged passive
++    FAILED_RESPONSE,  // an active (cross-AP) measurement is impossible: report a failure
++};
++
++constexpr int8_t kRssiInvalid = -127;
++// rx_packets semantics of the measurement response/notification: >4 active measurement succeeded,
++// 0 no probe packet was counted (passive value), <0 the measurement failed.
++constexpr int8_t kPassiveRxPackets = 0;
++constexpr int8_t kFailedRxPackets  = -1;
++
++/** A usable address is not empty and not the all-zero (unspecified) address. */
++inline bool is_usable_ipv4(const std::string &ip)
++{
++    for (char ch : ip) {
++        if (ch >= '1' && ch <= '9') {
++            return true;
++        }
++    }
++    return false;
++}
++
++inline eRssiRequestPlan plan_rssi_request(bool cross_ap_request, bool station_has_ipv4)
++{
++    if (station_has_ipv4) {
++        return eRssiRequestPlan::ACTIVE_ARP;
++    }
++    return cross_ap_request ? eRssiRequestPlan::FAILED_RESPONSE
++                            : eRssiRequestPlan::PASSIVE_RESPONSE;
++}
++
++struct sResponseValues {
++    int8_t rx_rssi;
++    int8_t rx_packets;
++};
++
++/**
++ * Values of a response that is not the result of an active measurement.
++ * @param rssi_valid_and_current the last driver-reported RSSI is plausible and recent
++ */
++inline sResponseValues passive_or_failed(bool rssi_valid_and_current, int8_t rssi_dbm)
++{
++    if (rssi_valid_and_current) {
++        return {rssi_dbm, kPassiveRxPackets};
++    }
++    return {kRssiInvalid, kFailedRxPackets};
++}
++
++/**
++ * IPv4 address learned from the sender of an ARP packet. ARP probes (unspecified sender address), the
++ * limited broadcast and multicast addresses are not station addresses.
++ * @param sender_ip IPv4 address in host byte order
++ */
++inline bool is_learnable_sender_ip(uint32_t sender_ip)
++{
++    if (sender_ip == 0 || sender_ip == 0xFFFFFFFFu) {
++        return false;
++    }
++    const uint8_t first = uint8_t(sender_ip >> 24);
++    return first < 224; // not multicast / reserved
++}
++
++} // namespace passive
++} // namespace son
++
++#endif // _MONITOR_PASSIVE_MEASUREMENT_H_
+--- a/agent/src/beerocks/slave/son_slave_thread.cpp
++++ b/agent/src/beerocks/slave/son_slave_thread.cpp
+@@ -2486,6 +2486,20 @@
+     return true;
+ }
+ 
++/**
++ * BTM (802.11v) capability of a client for the agent's own steering decisions. A client reported
++ * without an association frame (stock hostapd does not capture it) has an unknown capability, not
++ * an unsupported one: unless the hostapd STA entry reported the bit (capabilities.valid), the
++ * client is allowed to be sent a BTM request, which a client without BTM support simply ignores.
++ */
++template <typename Notification> static bool client_btm_supported(Notification &notification)
++{
++    if (notification.association_frame_length() > 0 || notification.capabilities().valid) {
++        return notification.capabilities().btm_supported;
++    }
++    return true;
++}
++
+ bool slave_thread::process_client_association(
+     const std::shared_ptr<beerocks_message::cACTION_APMANAGER_CLIENT_ASSOCIATED_NOTIFICATION>
+         notification_in)
+@@ -2610,7 +2624,7 @@
+         radio->associated_clients.emplace(
+             client_mac, AgentDB::sRadio::sClient{bssid, notification_in->association_frame_length(),
+                                                  notification_in->association_frame(),
+-                                                 notification_in->capabilities().btm_supported});
++                                                 client_btm_supported(*notification_in)});
+ 
+         auto pending_wds_it = m_pending_wds_iface_notifications.find(client_mac);
+         if (pending_wds_it != m_pending_wds_iface_notifications.end()) {
+--- a/agent/src/beerocks/slave/tasks/capability_reporting_task.cpp
++++ b/agent/src/beerocks/slave/tasks/capability_reporting_task.cpp
+@@ -155,11 +155,23 @@
+         return;
+     }
+ 
+-    client_capability_report_tlv->result_code() = wfa_map::tlvClientCapabilityReport::SUCCESS;
+-    LOG(DEBUG) << "Result Code: SUCCESS";
+-
+     // Add frame body of the most recently received (Re)Association Request frame from this client.
+     auto &client_info = radio->associated_clients.at(client_info_tlv_r->client_mac());
++
++    // The client is associated but no (Re)Association Request frame was captured (stock hostapd
++    // does not report it, or the client associated before the agent started). Do not report an
++    // empty frame as a success and do not make one up: report that the capabilities are not
++    // available. The association itself stays registered and tracked.
++    if (client_info.association_frame_length == 0) {
++        client_capability_report_tlv->result_code() = wfa_map::tlvClientCapabilityReport::FAILURE;
++        LOG(INFO) << "Result Code: FAILURE, no association frame available for client "
++                  << client_info_tlv_r->client_mac();
++        m_btl_ctx.send_cmdu_to_controller({}, m_cmdu_tx);
++        return;
++    }
++
++    client_capability_report_tlv->result_code() = wfa_map::tlvClientCapabilityReport::SUCCESS;
++    LOG(DEBUG) << "Result Code: SUCCESS";
+     client_capability_report_tlv->set_association_frame(client_info.association_frame.data(),
+                                                         client_info.association_frame_length);
+ 
+--- a/controller/src/beerocks/master/db/station.cpp
++++ b/controller/src/beerocks/master/db/station.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "station.h"
++#include "measurement_validity.h"
+ 
+ #include <bcl/beerocks_defines.h>
+ #include <chrono>
+@@ -122,6 +123,19 @@
+     }
+     rssi    = it->second->rssi;
+     packets = it->second->packets;
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++    // An invalid or stale measurement is not a measurement: callers must not decide on it.
++    const auto age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                            std::chrono::steady_clock::now() - it->second->timestamp)
++                            .count();
++    if (!prplmesh::controller::measurement::is_trusted_rssi(rssi, age_ms)) {
++        LOG(DEBUG) << "ignoring untrusted RSSI measurement of " << mac << " on " << ap_mac_
++                   << ": rssi=" << int(rssi) << " packets=" << int(packets) << " age_ms=" << age_ms;
++        rssi    = beerocks::RSSI_INVALID;
++        packets = -1;
++        return false;
++    }
++#endif
+     return true;
+ }
+ 
+--- a/controller/src/beerocks/master/db/agent.h
++++ b/controller/src/beerocks/master/db/agent.h
+@@ -372,11 +372,11 @@
+ 
+         struct sApCapabilities {
+             //Support Unassociated STA Link Metrics reporting on the channels its BSSs are currently operating on.
+-            uint8_t support_unassociated_sta_link_metrics_on_operating_bssid;
++            uint8_t support_unassociated_sta_link_metrics_on_operating_bssid = 0;
+             //Support Unassociated STA Link Metrics reporting on channels its BSSs are not currently operating on.
+-            bool support_unassociated_sta_link_metrics_on_non_operating_bssid;
++            bool support_unassociated_sta_link_metrics_on_non_operating_bssid = false;
+             //Support Agent-initiated RCPI-based Steering.
+-            bool support_agent_initiated_rcpi_based_steering;
++            bool support_agent_initiated_rcpi_based_steering = false;
+         } ap_capabilities;
+ 
+         struct sAdvancedCapabilities {
+--- a/controller/src/beerocks/master/db/measurement_validity.h
++++ b/controller/src/beerocks/master/db/measurement_validity.h
+@@ -0,0 +1,75 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef _MEASUREMENT_VALIDITY_H_
++#define _MEASUREMENT_VALIDITY_H_
++
++#include <cstdint>
++
++namespace prplmesh {
++namespace controller {
++namespace measurement {
++
++/**
++ * Rules used to decide whether a station measurement may be used for an automatic steering
++ * decision (optimal path roaming, band steering). Missing, stale or invalid data must never lead
++ * to steering, deauthentication or blocking of a client.
++ */
++
++constexpr int kMinValidRssiDbm = -120;
++constexpr int kMaxValidRssiDbm = -1;
++
++// A cross-AP/current-AP RSSI older than this is not used for a decision. The optimal path task
++// requests fresh measurements right before deciding, so a healthy flow never gets near this.
++constexpr int64_t kMaxMeasurementAgeMs = 300000;
++
++/** -127 (invalid marker), 0 and positive values are not signal strengths. */
++inline bool is_valid_rssi_dbm(int rssi_dbm)
++{
++    return rssi_dbm >= kMinValidRssiDbm && rssi_dbm <= kMaxValidRssiDbm;
++}
++
++inline bool is_trusted_rssi(int rssi_dbm, int64_t age_ms)
++{
++    return is_valid_rssi_dbm(rssi_dbm) && age_ms >= 0 && age_ms <= kMaxMeasurementAgeMs;
++}
++
++/**
++ * Whether an automatic steering decision may be executed.
++ *
++ * @param force_steer              steering required by the steering policy of the client, not
++ *                                 derived from a measurement
++ * @param current_rssi_trusted     the RSSI of the client on its current AP is valid and current
++ * @param prefer_signal_strength   the decision is based on signal strength (else on PHY rate)
++ * @param current_phy_rate_100kb   last PHY rate of the client on its current AP
++ */
++inline bool automatic_steering_allowed(bool force_steer, bool current_rssi_trusted,
++                                       bool prefer_signal_strength, uint32_t current_phy_rate_100kb)
++{
++    if (force_steer) {
++        return true;
++    }
++    if (!current_rssi_trusted) {
++        return false;
++    }
++    return prefer_signal_strength || current_phy_rate_100kb > 0;
++}
++
++/**
++ * Whether unassociated STA link metrics may be requested from an agent. The agent has to
++ * advertise the capability (on the operating channel or also on other channels); an agent that
++ * did not is never asked, and nothing is assumed about agents whose capabilities are unknown.
++ */
++inline bool agent_supports_unassociated_metrics(bool on_operating_bssid, bool on_non_operating_bssid)
++{
++    return on_operating_bssid || on_non_operating_bssid;
++}
++
++} // namespace measurement
++} // namespace controller
++} // namespace prplmesh
++
++#endif // _MEASUREMENT_VALIDITY_H_
+--- a/controller/src/beerocks/master/tasks/optimal_path_task.cpp
++++ b/controller/src/beerocks/master/tasks/optimal_path_task.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "optimal_path_task.h"
++#include "../db/measurement_validity.h"
+ #include "../db/db_algo.h"
+ #include "../son_actions.h"
+ 
+@@ -1569,6 +1570,25 @@
+     }
+     case SEND_STEER_ACTION: {
+ 
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++        {
++            // Safety: never steer on missing, stale or invalid measurements.
++            int8_t cur_rssi = beerocks::RSSI_INVALID, cur_packets = -1;
++            const bool cur_trusted = station->get_cross_rx_rssi(current_hostap, cur_rssi, cur_packets);
++            if (!prplmesh::controller::measurement::automatic_steering_allowed(
++                    is_force_steer, cur_trusted,
++                    database.settings_client_optimal_path_roaming_prefer_signal_strength(),
++                    station->cross_rx_phy_rate_100kb)) {
++                TASK_LOG(WARNING) << "optimal_path_task: not steering " << sta_mac
++                                  << ": no valid current measurement (rssi=" << int(cur_rssi)
++                                  << ", phy_rate_100kb=" << int(station->cross_rx_phy_rate_100kb)
++                                  << ")";
++                finish();
++                return;
++            }
++        }
++#endif
++
+         state                = WAIT_FOR_HANDOVER;
+         int steering_task_id = 0;
+ 
+--- a/controller/src/beerocks/master/tasks/client_steering_task.cpp
++++ b/controller/src/beerocks/master/tasks/client_steering_task.cpp
+@@ -328,9 +328,17 @@
+                  * independently from updated 11v responsiveness
+ 		         */
+                 auto cur_sta_cap = m_database.get_sta_current_capabilities(m_sta_mac);
++#ifdef PRPLMESH_STOCK_OPENWRT_UCI
++                // Unknown capabilities (no association frame was available) are not "BTM
++                // unsupported": do not block the original BSS before BTM had a chance.
++                if (!cur_sta_cap || !cur_sta_cap->valid || cur_sta_cap->btm_supported) {
++                    continue;
++                }
++#else
+                 if (cur_sta_cap && cur_sta_cap->btm_supported) {
+                     continue;
+                 }
++#endif
+             }
+ 
+             // Send 17.1.27	Client Association Control Request : Block
+--- a/controller/src/beerocks/master/tasks/link_metrics_task.cpp
++++ b/controller/src/beerocks/master/tasks/link_metrics_task.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "link_metrics_task.h"
++#include "../db/measurement_validity.h"
+ 
+ #include "../db/db_algo.h"
+ #include "../son_actions.h"
+@@ -31,6 +32,22 @@
+     last_query_request = std::chrono::steady_clock::now();
+ }
+ 
++template <typename AgentT> static bool agent_supports_unassociated_sta_metrics(const AgentT &agent)
++{
++    for (const auto &radio : agent.radios) {
++        if (radio.second &&
++            prplmesh::controller::measurement::agent_supports_unassociated_metrics(
++                radio.second->ap_capabilities.support_unassociated_sta_link_metrics_on_operating_bssid,
++                radio.second->ap_capabilities
++                    .support_unassociated_sta_link_metrics_on_non_operating_bssid)) {
++            return true;
++        }
++    }
++    LOG(DEBUG) << "Agent " << agent.al_mac
++               << " does not advertise unassociated STA link metrics, not querying it";
++    return false;
++}
++
+ void LinkMetricsTask::work()
+ {
+ 
+@@ -71,6 +88,9 @@
+         }
+         cmdu_tx.addClass<wfa_map::tlvUnassociatedStaLinkMetricsQuery>();
+         for (const auto &agent : database.get_all_connected_agents()) {
++            if (!agent_supports_unassociated_sta_metrics(*agent)) {
++                continue;
++            }
+             son_actions::send_cmdu_to_agent(agent->al_mac, cmdu_tx, database);
+         }
+ 
+@@ -118,8 +138,11 @@
+             return;
+         }
+ 
+-        // TODO: Check the capability of agent and send only to those which support unassoc sta link metric
++        // Only agents that advertised the capability are asked
+         for (const auto &agent : database.get_all_connected_agents()) {
++            if (!agent_supports_unassociated_sta_metrics(*agent)) {
++                continue;
++            }
+             son_actions::send_cmdu_to_agent(agent->al_mac, cmdu_tx, database);
+         }
+         break;
+--- a/controller/src/beerocks/master/tasks/client_association_task.cpp
++++ b/controller/src/beerocks/master/tasks/client_association_task.cpp
+@@ -151,6 +151,15 @@
+         return true;
+     }
+ 
++    // An agent that has no (Re)Association Request frame must report FAILURE; an empty frame
++    // reported as success carries no capabilities. Treat it like "not available": the client
++    // stays registered and its capabilities stay unknown (not unsupported).
++    if (client_capability_report_tlv->association_frame_length() == 0) {
++        LOG(INFO) << "No association frame available for client " << sta_mac
++                  << ", capabilities remain unknown";
++        return true;
++    }
++
+     std::string re_assoc_frame =
+         beerocks::utils::dump_buffer(client_capability_report_tlv->association_frame(),
+                                      client_capability_report_tlv->association_frame_length());
+--- a/controller/src/beerocks/master/controller.cpp
++++ b/controller/src/beerocks/master/controller.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "controller.h"
++#include "db/measurement_validity.h"
+ #include "periodic/persistent_data_commit_operation.h"
+ #include "periodic/persistent_database_aging.h"
+ #include "son_actions.h"
+@@ -5855,6 +5856,22 @@
+         }
+     } else { // this is a command to remove all monitored stations
+         for (const auto &agent : database.get_all_connected_agents()) {
++            // Only agents that advertised the capability are ever asked
++            bool supported = false;
++            for (const auto &radio : agent->radios) {
++                if (radio.second &&
++                    prplmesh::controller::measurement::agent_supports_unassociated_metrics(
++                        radio.second->ap_capabilities
++                            .support_unassociated_sta_link_metrics_on_operating_bssid,
++                        radio.second->ap_capabilities
++                            .support_unassociated_sta_link_metrics_on_non_operating_bssid)) {
++                    supported = true;
++                    break;
++                }
++            }
++            if (!supported) {
++                continue;
++            }
+             cmdu_tx.addClass<wfa_map::tlvUnassociatedStaLinkMetricsQuery>();
+             son_actions::send_cmdu_to_agent(agent->al_mac, cmdu_tx, database);
+             LOG(DEBUG) << "removed  non_associated stations from  agent with mac_address "

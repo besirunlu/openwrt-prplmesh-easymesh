@@ -34,6 +34,9 @@ jobs:
       - name: Regression test, nl80211 client discovery and metrics
         run: bash tests/test-nl80211-clients.sh
 
+      - name: Regression test, passive station metrics and steering safety
+        run: bash tests/test-passive-metrics.sh
+
       - name: Check shell scripts
         run: shellcheck scripts/*.sh tests/*.sh
 

@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r6.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r6.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r7.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r7.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r6.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r6.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r7.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r7.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r6.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r7.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -274,6 +274,13 @@ it does not write firmware).
   measurements are not implemented and are no longer advertised. See
   [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md) for the gap
   matrix and the open risks.
+- **Passive station metrics and steering safety (r7, not validated on hardware):** the
+  RSSI, PHY rates and traffic of associated clients come from `NL80211_CMD_GET_STATION`
+  and no longer need an IPv4 address; invalid or stale values are never used for steering;
+  clients without an association frame are registered with unknown (not unsupported)
+  capabilities; unassociated measurement requests go only to agents that advertise the
+  capability. See the "r7" section of the
+  [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md).
 - **Dependency APKs** (the `reference-dependencies-*` artifact) are for
   reference only; do not install them over system libraries.
 
@@ -298,3 +305,11 @@ it does not write firmware).
    joining or leaving later appears and disappears. Compare per-client RSSI and
    bitrate with `iw dev <if> station dump`. Confirm AP Metrics channel
    utilization is no longer always zero.
+
+10. (r7) Clients without IPv4 on the AP: compare `iw dev <if> station get <mac>`
+    (signal, tx/rx bitrate, byte counters) with the agent log line
+    `STA <mac> on <if>: signal_valid=...`; confirm the controller no longer logs
+    `rx_rssi=-127` for connected clients that were recently active, that
+    `Failed to parse Association Request frame` is gone, that Optimal Path does not steer
+    when the log says `not steering ...: no valid current measurement`, and that an r7
+    controller sends no unassociated-client queries to an r7 agent.

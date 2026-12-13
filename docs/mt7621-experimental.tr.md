@@ -13,8 +13,8 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r6.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
-| `prplmesh-mt7621-full-6.0.1-r6.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r7.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r7.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
 Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
@@ -67,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r6.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r6.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r7.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r7.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r6.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r7.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
@@ -226,3 +226,14 @@ kanal kullanımı/gönderim süresini survey verisinden hesaplar ve desteklenmey
 "unassociated STA" yeteneğini artık ilan etmez. Ayrıntılar ve boşluk matrisi için
 [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md) (İngilizce).
 Donanımda doğrulanmadı.
+
+
+## r7: pasif istemci metrikleri ve yönlendirme güvenliği
+
+r7, bağlı istemcilerin RSSI, PHY hızı ve trafik değerlerini `NL80211_CMD_GET_STATION`
+verisinden alır; IPv4 adresi gerekmez. Geçersiz veya eski ölçümler yönlendirme (roaming,
+band steering) kararında kullanılmaz. Association frame'i olmayan istemciler "bilinmeyen"
+yeteneklerle kaydedilir ("desteklenmiyor" sayılmaz). Eşlenmemiş istemci ölçümü sadece bu
+yeteneği ilan eden ajanlardan istenir. Pasif bir ölçüm hiçbir zaman aktif ölçüm başarısı olarak
+bildirilmez. Ayrıntılar: [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md)
+(İngilizce). Donanımda doğrulanmadı.

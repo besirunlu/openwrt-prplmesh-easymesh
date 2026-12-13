@@ -1,4 +1,4 @@
-# nl80211 HAL gap analysis for stock OpenWrt (MT7621 / MT7915E), r6
+# nl80211 HAL gap analysis for stock OpenWrt (MT7621 / MT7915E), r6 and r7
 
 Scope: the prplMesh 6.0.1 `nl80211` HAL (`common/beerocks/bwl/nl80211/`) running on
 stock OpenWrt 25.12 (`wpad-mbedtls` hostapd, `mt76`). The analysis is by source
@@ -79,3 +79,89 @@ options and the MAC override of r4/r5, authentication handling.
   `rssi`/`tx_phy_rate` per client should be compared with `iw dev <if> station get`.
 * Utilization is an approximation of the radio busy time and is only as good as
   the survey data of the driver.
+
+## r7: passive station metrics and steering safety
+
+r6 hardware result (two Zyxel units, AP2 on r6, AP1 on r5): existing clients discovered
+with correct BSSIDs, associations recognised by the controller, survey based channel
+utilization nonzero. Remaining: the controller received `rx_rssi=-127`, zero PHY rates and
+`rx_packets=-1`; the monitor logged `Sta IP is missing`; client capability reports failed to
+parse; Optimal Path tasks ran on invalid data; AP2 kept receiving unassociated-client
+measurement requests.
+
+### Causes found in the source
+
+| Symptom | Cause |
+|---|---|
+| RSSI -127, rates 0 | The only RSSI path to the controller was the *active* cross-AP measurement (ARP probes). With no IPv4 address the monitor dropped the request without any answer, so the controller kept its defaults (`-127`, `-1`). The driver data (`GET_STATION`) was collected but never used for the reply. |
+| Fake success risk | The RSSI change notification carried a dummy `rx_packets=100`. Old values were kept after the driver stopped answering. |
+| `rx_packets=-1` | `Station::get_cross_rx_rssi()` default for "no measurement" (also logged by Optimal Path). |
+| Rates averaged wrongly | The poll counter was incremented before the driver call, so failed polls lowered the average. |
+| `Failed to parse Association Request frame` | The agent reported `SUCCESS` with a zero-length frame for clients whose frame was never captured. |
+| BTM treated as unsupported | A client without a frame had `btm_supported=0`, so the agent refused BTM steering and the controller could block the original BSS. |
+| Repeated unassociated requests | `LinkMetricsTask` sent the periodic (and "remove all") unassociated query to every connected agent without checking the advertised capability. The capability flags were also uninitialised in the controller database. |
+| Steering on invalid data | Nothing checked the validity of the current-AP RSSI or PHY rate before `SEND_STEER_ACTION`. |
+
+### What r7 does
+
+* **Station measurements (nl80211 `GET_STATION`)**: the reply must carry exactly the requested
+  station MAC; the signal is a signed dBm value accepted only in -120..-1 dBm (last frame
+  signal, else the average); it counts as current only if the station was active in the last
+  30 s; bitrates are in 100 kbps units (`BITRATE32` preferred); byte counters use the 64 bit
+  attributes; counter resets (re-association) are handled; PHY rate averages use only the polls
+  where the driver reported a rate. Validity is kept per sample, a failed window invalidates
+  the RSSI instead of serving the old value.
+* **No IPv4 needed**: Wi-Fi metrics (AP metrics, associated STA link metrics with RCPI 255 when
+  not available) never depend on an address. A request for the RSSI of a client without an
+  address is answered immediately:
+  * local request: the driver value, flagged passive (`rx_packets=0`; an active measurement
+    needs more than 4),
+  * cross-AP request: a failure (`rx_rssi=-127`, `rx_packets=-1`), never a passive value.
+  The dummy `rx_packets=100` is gone on the stock platform.
+* **Passive IPv4 discovery**: the monitor's raw ARP socket now learns the sender address of
+  any ARP request/reply from a known station (nothing is sent; unspecified, broadcast and
+  multicast senders are ignored), plus the kernel ARP table on demand. DHCP snooping is not
+  implemented. On a bridged AP the learned address is only used to enable active probing.
+* **Missing association frames**: registration and tracking never depended on the frame; the
+  agent now reports `FAILURE` (no frame, no invented data) in the Client Capability Report
+  and the controller treats an empty frame as "capabilities unknown". The Error Code TLV is
+  not added (the specification text could not be checked from this environment).
+* **Capabilities from hostapd**: the `STA <mac>` entry gives the Capability Information field
+  (802.11k RRM bit) and, when the hostapd build prints `ext_capab`, the Extended Capabilities
+  (802.11v BTM bit). Only reported values are used; otherwise they stay *unknown*, which is not
+  "unsupported": the agent may send BTM to a client of unknown capability, the controller does
+  not block the original BSS for it, and 802.11k beacon capability is still probed by the
+  controller as before. `ht/vht/he` details cannot be derived from the hostapd entry without
+  inventing data and are left unset.
+* **Steering safety (controller)**: `get_cross_rx_rssi()` no longer returns invalid (-127, >=0)
+  or stale (>300 s) values, and `SEND_STEER_ACTION` aborts the task with a warning unless the
+  current-AP RSSI is trusted and, for a PHY-rate based decision, the PHY rate is nonzero.
+  Steering required by the client steering policy (forced) is unchanged. This covers roaming
+  and band steering, which both end in that state.
+* **Capability enforcement**: the periodic and the "remove all" unassociated STA link metrics
+  queries go only to agents whose radios advertised the capability. The r6/r7 agent no longer
+  advertises it, so an r7 controller stops asking; an r5 controller still does, and the agent then only acknowledges
+  the request without measuring (r5 controllers cannot be fixed from the agent side).
+
+### Updated gap matrix rows
+
+| Area | r7 state |
+|---|---|
+| Associated-client RSSI / PHY rate / traffic | Implemented from `GET_STATION`; validity, freshness and exact matching enforced. Hardware-dependent (mt76 must report `signal`). |
+| Active cross-AP RSSI measurement | Requires a station IPv4 address (ARP probes); without one it fails explicitly. Passive measurement is never reported as active. |
+| Passive IPv4 discovery | Partially implemented (ARP sniffing, ARP table); DHCP snooping missing. |
+| Client capabilities without association frame | Partially implemented: RRM/BTM bits from hostapd when reported; others unknown. |
+| Steering with invalid measurements | Blocked (controller). |
+| Unassociated STA measurements | Missing; not advertised; controller does not query agents that did not advertise it. |
+| Extended associated STA link metrics (`No metrics provided`) | The agent sends the TLV with only the MAC (upstream behaviour). The controller message is informational and unchanged. |
+| `Failed to add AssociationEventData` | Raised when the controller data model rejects the event; unrelated to frames and unchanged. |
+
+### Risks and open points
+
+* Not validated on hardware. Check that `iw dev <if> station get <mac>` signal, tx/rx bitrate
+  and byte counters match the agent log lines `STA <mac> on <if>: signal_valid=...`.
+* A client idle for more than 30 s has no *current* RSSI by design; the controller then sees
+  RCPI 255 and does not steer it.
+* With roaming/band steering enabled (`client_roaming`, `band_steering`, default `1` in the
+  shipped config) and clients without IPv4 addresses, automatic steering will rarely happen
+  because the cross-AP measurement fails. This is the intended safe behaviour.
