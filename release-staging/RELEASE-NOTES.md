@@ -4,15 +4,15 @@ Experimental prplMesh 6.0.1 packages for **OpenWrt 25.12.6, `ramips/mt7621`, `mi
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r10.apk` | Agent only, size-optimised | 1,967,554 B | 8,358,255 B |
-| `prplmesh-mt7621-full-6.0.1-r10.apk` | Controller + Agent | 3,608,223 B | 14,708,729 B |
+| `prplmesh-mt7621-agent-6.0.1-r11.apk` | Agent only, size-optimised | 1,968,247 B | 8,366,471 B |
+| `prplmesh-mt7621-full-6.0.1-r11.apk` | Controller + Agent | 3,611,101 B | 14,712,849 B |
 
 ```text
-693c387d93eb3ccef6ad5a4f08ed4c7ea8d5beef6e5528dbe49c892b7b841d96  prplmesh-mt7621-agent-6.0.1-r10.apk
-c30364cf69eab286a7c6ca73e665d96fe59e5c7c0927babe604efad89f54c91e  prplmesh-mt7621-full-6.0.1-r10.apk
+fdabdef33a9c6505e0d030d85a16895c4b3032c9795dfe7b1f8f11b566be320b  prplmesh-mt7621-agent-6.0.1-r11.apk
+22909e3a1923879431e2a55f66f01a6c744fd3f6ec0b2cc780a4dfe21d22c624  prplmesh-mt7621-full-6.0.1-r11.apk
 ```
 
-r10 matches reported channels against the primary channel or the wide-class center channel, counts a fresh 802.11k beacon measurement of the target (kept apart from uplink RSSI) as its trusted steering measurement, rejects token-0 reports that may be late or repeated answers of an ended request, and never takes a generic hostapd FAIL as missing 802.11k. r9 forwards 802.11k beacon reports after strict dialog-token/BSSID/channel matching (they were dropped by the monitor), reports refused or unacknowledged beacon requests as explicit failures instead of timeouts, decodes report fields correctly, and does not request unsupported cross measurements. r8 kept valid RSSI/PHY when an active measurement fails (separate active/passive storage, per-direction PHY age, steering needs trusted data on current and target AP, no repeats after an explicit failure, throttled debug logs). r7 added passive station metrics (no IPv4 needed), safe steering on invalid measurements, unknown-capability handling and unassociated-metric capability enforcement. r6 added existing-client discovery (hostapd `STA-FIRST`/`STA-NEXT`), BSSID on live association events, survey-based channel utilization/transmit/noise, per-station tx errors, and stops advertising unassociated STA link metrics. Not validated on hardware; see `docs/mt7621-nl80211-hal-gap-analysis.md`.
+r11 also matches the beacon channel against the block of the real BSS width, limits request lifetime to 3 s with replacement of repeated requests, and decodes client capabilities from hostapd's `STA` reply (unknown stays unknown). r10 matches reported channels against the primary channel or the wide-class center channel, counts a fresh 802.11k beacon measurement of the target (kept apart from uplink RSSI) as its trusted steering measurement, rejects token-0 reports that may be late or repeated answers of an ended request, and never takes a generic hostapd FAIL as missing 802.11k. r9 forwards 802.11k beacon reports after strict dialog-token/BSSID/channel matching (they were dropped by the monitor), reports refused or unacknowledged beacon requests as explicit failures instead of timeouts, decodes report fields correctly, and does not request unsupported cross measurements. r8 kept valid RSSI/PHY when an active measurement fails (separate active/passive storage, per-direction PHY age, steering needs trusted data on current and target AP, no repeats after an explicit failure, throttled debug logs). r7 added passive station metrics (no IPv4 needed), safe steering on invalid measurements, unknown-capability handling and unassociated-metric capability enforcement. r6 added existing-client discovery (hostapd `STA-FIRST`/`STA-NEXT`), BSSID on live association events, survey-based channel utilization/transmit/noise, per-station tx errors, and stops advertising unassociated STA link metrics. Not validated on hardware; see `docs/mt7621-nl80211-hal-gap-analysis.md`.
 
 Key points:
 
