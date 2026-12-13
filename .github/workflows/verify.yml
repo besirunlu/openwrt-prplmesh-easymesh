@@ -40,6 +40,9 @@ jobs:
       - name: Regression test, measurement separation and validity
         run: bash tests/test-measurement-separation.sh
 
+      - name: Regression test, 802.11k beacon measurements
+        run: bash tests/test-beacon-11k.sh
+
       - name: Check shell scripts
         run: shellcheck scripts/*.sh tests/*.sh
 

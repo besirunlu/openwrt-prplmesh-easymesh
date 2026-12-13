@@ -220,3 +220,32 @@ measurement arrived and `optimal_path_task` saw a PHY rate of zero.
   steering decision then waits for a fresh measurement instead of using old data.
 - Skipping re-measurement of failed APs means such APs are never chosen as steering targets until
   a valid measurement arrives.
+
+## r9: 802.11k beacon measurements and central roaming
+
+Hardware feedback on r8: failed measurements no longer overwrote valid PHY values, but central roaming still did not work. AP1: `BEACON-REQ-TX-STATUS token=12 ack=1`, `BEACON-RESP-RX token=12 RCPI=207`, HAL parsed it, controller timed out. AP2: tokens 10, 11, 12 sent, reports carried token 0, RCPI 198. For some clients hostapd answered `REQ_BEACON` with FAIL while the monitor still created a pending entry.
+
+### Causes found in the source
+
+| # | Finding | Source |
+|---|---------|--------|
+| 1 | `Monitor::hal_event_handler`, case `RRM_Beacon_Response`: the code is `break;` followed by the forwarding code ("the AP Manager already handles it"). The stock nl80211 HAL does not deliver radio measurement report frames to the AP manager, so the report was parsed and then dropped. | `monitor.cpp` |
+| 2 | `sta_beacon_11k_request` set `dialog_token = 0` and ignored the number hostapd returns for `REQ_BEACON`; the status handler then copied a token onto the first pending entry of the station regardless of its own token. | `mon_wlan_hal_nl80211.cpp`, `monitor.cpp` |
+| 3 | The legacy match was `token == reported || reported == 0` combined with a wildcard BSSID: any token-0 report (and with several outstanding requests, the first one) satisfied any request. | `monitor.cpp` (dead code) |
+| 4 | `REQ_BEACON` failure (hostapd answers FAIL, e.g. the station never advertised beacon report support) was ignored and `expected_reports_count` entries were still inserted; the controller waited for its timeout and repeated. | `monitor.cpp` |
+| 5 | Report decoding: report mode (`%02x`) parsed as decimal, parent TSF not byte-swapped (the fields are little-endian), start time/duration only correct on little-endian hosts. | `mon_wlan_hal_nl80211.cpp` |
+| 6 | The request used the operating class of the BSS (for example 128 for an 80 MHz BSS, whose channel numbers are center channels) together with the primary channel; beacon requests need the 20 MHz class of the channel to measure. | `association_handling_task.cpp`, `optimal_path_task.cpp` pass `get_radio_operating_class()` |
+| 7 | Cross measurements were requested from agents that cannot measure unassociated clients (nl80211 stock agents), and from wired topologies they are skipped by upstream. | `optimal_path_task.cpp` |
+
+### What r9 does
+
+- `beacon_report.h` (HAL) decodes the report and the `REQ_BEACON` reply with checked, host-independent code; `beacon_pending.h` (monitor) holds outstanding requests and the pairing rules (see the experimental document). Both are unit-tested by replaying hostapd event lines.
+- Refused requests, unacknowledged requests (ack=0) and station answers without a report are reported to the controller with an explicit report mode (0x80 refused by hostapd, 0x81 not acknowledged; bit 7 is reserved in the standard and never sent by a station). The controller records the AP as having no 802.11k measurement and does not request it again. A refusal by hostapd marks the client as not supporting beacon measurement; the other cases leave the capability unconfirmed. No 1905.1 Beacon Metrics Response is generated for these.
+- Cross measurement: agents that do not advertise unassociated measurements are skipped; with no candidate left the log says that only the current AP is measured and alternative APs need 802.11k. Nothing is estimated in place of a measurement.
+- The r8 steering guard is unchanged: no automatic steering without a trusted measurement of the target AP.
+
+### Not verified
+
+- The raw hardware captures were not available when r9 was written: the test vectors reproduce the reported tokens and RCPI values in the documented hostapd format. Whether a hostapd version puts the dialog token or the measurement token into the `BEACON-RESP-RX` token field is not determined from the source available here; token matching therefore accepts the token hostapd handed out and, for token 0, the unique BSSID/channel match.
+- 6 GHz operating classes are not handled (the package does not support 6 GHz).
+- The optional wide band channel switch subelement of a report is not parsed.

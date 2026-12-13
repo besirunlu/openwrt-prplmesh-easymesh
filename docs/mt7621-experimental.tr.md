@@ -13,8 +13,8 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r8.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
-| `prplmesh-mt7621-full-6.0.1-r8.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r9.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r9.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
 Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
@@ -67,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r8.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r8.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r9.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r9.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r8.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r9.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
@@ -245,3 +245,14 @@ değerlerinin üzerine yazmaz; aktif ve pasif RSSI ayrı saklanır; otomatik yö
 hem hedef AP için güvenilir ölçüm gerektirir; yanıtlanmayan 802.11k denemesi "desteklenmiyor"
 değil "doğrulanamadı" sayılır; sık tekrarlayan HAL/ARP debug günlükleri dakikada bir ile
 sınırlanır. Ayrıntılar İngilizce ana belgede ve gap analysis dosyasındadır. Donanımda doğrulanmadı.
+
+## r9: 802.11k ölçümleri ve merkezi roaming
+
+r9'da monitor, `BEACON-RESP-RX` yanıtını işlemeden düşürüyordu (işleyici erken dönüyordu); HAL
+yanıtı ayrıştırsa da controller zaman aşımına uğruyordu. Yanıt artık bekleyen bir istekle sıkı
+biçimde eşleştirilip iletiliyor: gerçek dialog token hostapd'nin `REQ_BEACON` yanıtından okunuyor
+(önceden 0 sabitti), token 0 yalnızca BSSID ve kanalı eşleşen tek bir istek varsa kabul ediliyor,
+geç/yinelenen/ilgisiz yanıtlar reddediliyor. hostapd'nin reddettiği ya da onaylanmayan istekler
+bekleyen kayıt oluşturmuyor ve controller'a açık hata olarak bildiriliyor. Rapor alanları
+little-endian çözülüyor, istekteki operating class birincil kanalın 20 MHz sınıfı oluyor. Desteklenmeyen
+cross ölçümler istenmiyor ve uydurulmuyor. Donanımda doğrulanmadı.

@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r8.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r8.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r9.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r9.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r8.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r8.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r9.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r9.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r8.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r9.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -293,6 +293,22 @@ it does not write firmware).
   probe is answered towards the controller instead of timing out; repeated per-poll HAL
   and ARP debug messages are limited to one per minute and key. See the "r8" section of the
   [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md).
+- **802.11k beacon measurements and central roaming (r9, not validated on hardware):** the
+  monitor dropped every `BEACON-RESP-RX` (the handler returned before using it), so the
+  controller always timed out although the HAL parsed the report. r9 forwards the report after
+  pairing it strictly with an outstanding request: hostapd's real dialog token is read from the
+  `REQ_BEACON` reply (it was hard-coded to 0), a non-zero token must be one that was handed out,
+  token 0 (sent by some clients) is accepted only if exactly one request of that station
+  matches the reported BSSID and channel, and late, duplicate or unrelated reports are
+  rejected. A `REQ_BEACON` that hostapd refuses, or whose frame is not acknowledged, creates no
+  pending entry and is reported to the controller as an explicit failure that is not repeated.
+  Report fields are decoded as little-endian octets (parent TSF was not byte-swapped), the report
+  mode is hexadecimal, and the operating class of the request is the 20 MHz class of the primary
+  channel instead of the 80 MHz class of the BSS. Cross measurements are only requested from
+  agents that advertise unassociated measurements (none of the stock agents do) and are never
+  invented; the `NL80211_SURVEY_INFO_NOISE` message is limited to once per minute. Steering still
+  requires trusted measurements on the current and the target AP (r8). See the "r9" section of the
+  [nl80211 HAL gap analysis](mt7621-nl80211-hal-gap-analysis.md).
 - **Dependency APKs** (the `reference-dependencies-*` artifact) are for
   reference only; do not install them over system libraries.
 
@@ -332,3 +348,9 @@ it does not write firmware).
     `not steering ...: no trusted measurement (current ... target ...)` when one AP has no
     valid measurement, and that Ethernet-backhaul topologies log
     `no usable measurement ... not repeating` once instead of repeating requests.
+12. (r9) With a client that supports 802.11k: the agent log must show
+    `beacon request pending: sta=... token=N`, then `Sending beacon measurement response ...
+    (token N, rcpi ...)` and the controller log `beacon measurement response on bssid ... is
+    valid!`; a client for which hostapd answers FAIL must give `was refused, not pending` and
+    `no 802.11k measurement ... not repeating` instead of a timeout. A report with an unknown
+    token or BSSID is logged as `Ignoring beacon report ...: <reason>`.
