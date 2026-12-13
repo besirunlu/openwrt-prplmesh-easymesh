@@ -22,6 +22,12 @@ jobs:
       - name: Verify experimental MT7621 recipes
         run: bash tests/verify-mt7621.sh
 
+      - name: Regression test, init preflight (bridge vs wired backhaul port)
+        run: bash tests/test-init-preflight.sh
+
+      - name: Regression test, patched sources keep bridge and wired port separate
+        run: bash tests/test-bridge-wire-separation.sh
+
       - name: Check shell scripts
         run: shellcheck scripts/*.sh tests/*.sh
 

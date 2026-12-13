@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r2.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r2.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r3.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r3.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r2.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r3.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -106,9 +106,29 @@ This behaviour is **not validated on hardware**.
    uci set prplmesh.radio1.hostap_iface_steer_vaps='phy1-ap0'
    uci set prplmesh.radio1.wireless_section='default_radio1'
    uci set prplmesh.radio1.wireless_device='radio1'
-   uci set prplmesh.config.backhaul_wire_iface='br-lan'
+   uci set prplmesh.config.bridge_iface='br-lan'
+   uci set prplmesh.config.backhaul_wire_iface='wan'
    uci commit prplmesh
    ```
+
+### Bridge versus wired backhaul port (changed in r3)
+
+These are two independent options:
+
+| Option | Meaning | Zyxel Multy M1 |
+|---|---|---|
+| `bridge_iface` | The Linux bridge that carries the mesh | `br-lan` |
+| `backhaul_wire_iface` | The physical wired backhaul port; it **must be a member port** of `bridge_iface` | `wan` (DSA port enslaved to `br-lan`) |
+
+Revision r2 reused `backhaul_wire_iface` as the bridge name, so both fronthaul
+processes logged `wire iface br-lan is not on the bridge` and restarted every
+~24 s. In r3 the init script refuses to start (message in `logread`, tag
+`prplmesh`) if the wired port is empty, equals the bridge, or is not listed in
+`/sys/class/net/<bridge>/brif/`. Configurations written for r2 must be
+updated: set `bridge_iface` to the bridge and `backhaul_wire_iface` to a real
+member port (check with `ls /sys/class/net/br-lan/brif/`). Upstream behaviour
+is unchanged when `bridge_iface` is not set: the bridge from the agent
+configuration file is used.
 
 ## Run, and the controller role
 
@@ -172,6 +192,18 @@ it does not write firmware).
   o32, musl soft-float (`BUILD-INFO.txt`). No binary has unresolved
   `__atomic`/`__sync` symbols or needs `libatomic`. Runtime alignment and atomic
   behaviour have not been exercised on hardware.
+- **Placeholder credentials:** `ssid`, `mode_enabled` and `key_passphrase` in
+  `/etc/config/prplmesh` are required by the agent to initialise but are *not*
+  written to hostapd while `apply_controller_wifi_config=0`; the placeholders
+  are inert in agent mode. Replace them before using a controller mode.
+- **Benign log lines on the nl80211 HAL** (observed on hardware, r2):
+  - `radio_max_bss=0`: the nl80211 HAL never fills this capability; the
+    capability report falls back to the BSSes actually present. It only limits
+    creating *additional* BSSes from controller data (disabled by default).
+  - `Monitor: Couldn't get NL socket`: the nl80211 HAL has no event socket;
+    the monitor continues without it.
+  - `Multi AP configuration value is unrecognized 0`: a plain BSS (`multi_ap=0`)
+    was logged as an error; r3 treats it as a normal fronthaul BSS (debug log).
 - **Dependency APKs** (the `reference-dependencies-*` artifact) are for
   reference only; do not install them over system libraries.
 

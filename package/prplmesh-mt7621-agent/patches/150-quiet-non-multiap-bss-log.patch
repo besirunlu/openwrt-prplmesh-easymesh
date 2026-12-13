@@ -1,0 +1,17 @@
+--- a/common/beerocks/bwl/nl80211/base_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/base_wlan_hal_nl80211.cpp
+@@ -855,6 +855,14 @@
+             vap_element.fronthaul = true;
+             vap_element.backhaul  = true;
+             break;
++        case beerocks::eBssType::BSS_TYPE_TEARDOWN:
++            // multi_ap=0 is the hostapd default for a regular (non Multi-AP) BSS, which is what
++            // a stock OpenWrt BSS is until a controller configures it. Not an error.
++            LOG(DEBUG) << "BSS " << vap_element.bss
++                       << " is not Multi-AP configured (multi_ap=0), assign as only fronthaul";
++            vap_element.fronthaul = true;
++            vap_element.backhaul  = false;
++            break;
+         default:
+             LOG(ERROR) << "Multi AP configuration value is unrecognized "
+                        << network_configuration.multi_ap << ", assign as only fronthaul support";

@@ -34,6 +34,17 @@ preflight() {
 			for iface in $ifaces; do
 				[ -S "/var/run/hostapd/$iface" ] || return 1
 			done
+			# The wired backhaul port must be a member of the bridge, otherwise the
+			# fronthaul processes restart in a loop ("wire iface is not on the bridge").
+			# shellcheck disable=SC3043
+			local bridge wire
+			bridge="$(uci -q get prplmesh.config.bridge_iface)"
+			wire="$(uci -q get prplmesh.config.backhaul_wire_iface)"
+			if [ -z "$bridge" ] || [ -z "$wire" ] || [ "$bridge" = "$wire" ] ||
+				[ ! -d "/sys/class/net/$bridge/brif/$wire" ]; then
+				logger -t prplmesh "backhaul_wire_iface '$wire' is not a member port of bridge_iface '$bridge'"
+				return 1
+			fi
 			;;
 	esac
 	return 0

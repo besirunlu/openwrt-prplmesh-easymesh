@@ -1,0 +1,198 @@
+--- a/framework/platform/bpl/include/bpl/bpl_cfg.h
++++ b/framework/platform/bpl/include/bpl/bpl_cfg.h
+@@ -1005,6 +1005,20 @@
+ bool bpl_cfg_get_backhaul_wire_iface(std::string &iface);
+ 
+ /**
++ * @brief Returns the explicitly configured bridge interface name.
++ *
++ * The bridge (e.g. "br-lan") is independent of the wired backhaul interface
++ * returned by bpl_cfg_get_backhaul_wire_iface(), which is a member port of the
++ * bridge. When this function returns false, no explicit bridge is configured and
++ * the caller must keep its own default (e.g. the bridge_iface from the agent
++ * configuration file).
++ *
++ * @param [out] iface Bridge interface name.
++ * @return true if a non-empty bridge interface is configured, otherwise false.
++ */
++bool bpl_cfg_get_bridge_iface(std::string &iface);
++
++/**
+  * @brief Returns Multi-AP Profile from Agent DM.
+  *
+  * Values:
+--- a/framework/platform/bpl/cfg/uci/bpl_cfg.cpp
++++ b/framework/platform/bpl/cfg/uci/bpl_cfg.cpp
+@@ -12,6 +12,7 @@
+ #include "../../common/utils/utils.h"
+ #include "../../common/utils/utils_net.h"
+ 
++#include "bpl_cfg_bridge_utils.h"
+ #include "bpl_cfg_helper.h"
+ #include "bpl_cfg_uci.h"
+ 
+@@ -789,6 +790,17 @@
+     return true;
+ }
+ 
++bool bpl_cfg_get_bridge_iface(std::string &iface)
++{
++    std::string value;
++    if (!uci_get_option("prplmesh", "prplmesh", "config", "bridge_iface", value) || value.empty()) {
++        return false;
++    }
++
++    iface = value;
++    return true;
++}
++
+ bool bpl_cfg_get_agent_multi_ap_profile(uint32_t &profile)
+ {
+     profile = DEFAULT_MULTI_AP_PROFILE;
+@@ -1129,12 +1141,12 @@
+ 
+ bool cfg_get_private_bridge_iface(std::string &bridge_iface)
+ {
+-    if (bpl_cfg_get_backhaul_wire_iface(bridge_iface) && !bridge_iface.empty()) {
+-        return true;
+-    }
+-
+-    bridge_iface = DEFAULT_PRIVATE_BRIDGE_IFACE;
+-    return false;
++    // The bridge is independent of the wired backhaul interface (a bridge member).
++    std::string configured_bridge_iface;
++    bpl_cfg_get_bridge_iface(configured_bridge_iface);
++    bridge_iface = bridge_cfg_utils::select_private_bridge_iface(configured_bridge_iface,
++                                                                 DEFAULT_PRIVATE_BRIDGE_IFACE);
++    return true;
+ }
+ 
+ bool cfg_get_guest_bridge_iface(std::string &bridge_iface)
+--- a/framework/platform/bpl/cfg/linux/bpl_cfg.cpp
++++ b/framework/platform/bpl/cfg/linux/bpl_cfg.cpp
+@@ -717,6 +717,14 @@
+     return true;
+ }
+ 
++bool bpl_cfg_get_bridge_iface(std::string &iface)
++{
++    // No explicit bridge setting on this platform: callers keep the bridge_iface of the
++    // agent configuration file.
++    iface.clear();
++    return false;
++}
++
+ bool bpl_cfg_get_agent_multi_ap_profile(uint32_t &profile)
+ {
+     profile = DEFAULT_MULTI_AP_PROFILE;
+--- a/framework/platform/bpl/cfg/dm/bpl_cfg.cpp
++++ b/framework/platform/bpl/cfg/dm/bpl_cfg.cpp
+@@ -141,6 +141,14 @@
+     return read_agent_config_param("BackhaulWireInterface", iface);
+ }
+ 
++bool bpl_cfg_get_bridge_iface(std::string &iface)
++{
++    // No explicit bridge setting on this platform: callers keep the bridge_iface of the
++    // agent configuration file.
++    iface.clear();
++    return false;
++}
++
+ bool bpl_cfg_get_agent_multi_ap_profile(uint32_t &profile)
+ {
+     return read_agent_config_param("MultiAPProfile", profile);
+--- a/agent/src/beerocks/slave/beerocks_agent_main.cpp
++++ b/agent/src/beerocks/slave/beerocks_agent_main.cpp
+@@ -633,17 +633,16 @@
+         }
+     }
+ 
+-    // Stock OpenWrt can move the wired EasyMesh backhaul between bridges at
+-    // runtime (for example from the management LAN to a dedicated SSID
+-    // network).  Keep every agent component on the UCI-selected bridge rather
+-    // than the static value shipped in beerocks_agent.conf.
++    // Stock OpenWrt can move the EasyMesh LAN between bridges at runtime. When the
++    // platform configures a bridge explicitly, use it instead of the static value shipped
++    // in beerocks_agent.conf. The wired backhaul interface (backhaul_wire_iface) is a
++    // member port of this bridge and must not be used as the bridge itself.
+     std::string configured_bridge_iface;
+-    if (beerocks::bpl::bpl_cfg_get_backhaul_wire_iface(configured_bridge_iface) &&
+-        !configured_bridge_iface.empty()) {
++    if (beerocks::bpl::bpl_cfg_get_bridge_iface(configured_bridge_iface)) {
+         beerocks_slave_conf.bridge_iface = configured_bridge_iface;
+     } else {
+-        LOG(WARNING) << "Unable to read backhaul_wire_iface; using bridge_iface='"
+-                     << beerocks_slave_conf.bridge_iface << "' from agent configuration";
++        LOG(INFO) << "No bridge_iface configured; using bridge_iface='"
++                  << beerocks_slave_conf.bridge_iface << "' from agent configuration";
+     }
+ 
+     // beerocks system hang tester
+--- a/controller/src/beerocks/master/beerocks_master_main.cpp
++++ b/controller/src/beerocks/master/beerocks_master_main.cpp
+@@ -672,16 +672,16 @@
+         }
+     }
+ 
+-    // The wired EasyMesh tree can be moved between OpenWrt bridges at runtime.
+-    // Keep the controller on the same UCI-selected bridge as the agent instead
+-    // of retaining the static bridge_iface from beerocks_agent.conf.
++    // Stock OpenWrt can move the EasyMesh LAN between bridges at runtime. When the
++    // platform configures a bridge explicitly, use it instead of the static value shipped
++    // in beerocks_agent.conf. The wired backhaul interface (backhaul_wire_iface) is a
++    // member port of this bridge and must not be used as the bridge itself.
+     std::string configured_bridge_iface;
+-    if (beerocks::bpl::bpl_cfg_get_backhaul_wire_iface(configured_bridge_iface) &&
+-        !configured_bridge_iface.empty()) {
++    if (beerocks::bpl::bpl_cfg_get_bridge_iface(configured_bridge_iface)) {
+         beerocks_slave_conf.bridge_iface = configured_bridge_iface;
+     } else {
+-        LOG(WARNING) << "Unable to read backhaul_wire_iface; using bridge_iface='"
+-                     << beerocks_slave_conf.bridge_iface << "' from agent configuration";
++        LOG(INFO) << "No bridge_iface configured; using bridge_iface='"
++                  << beerocks_slave_conf.bridge_iface << "' from agent configuration";
+     }
+ 
+     std::string base_master_name = std::string(BEEROCKS_CONTROLLER);
+--- /dev/null
++++ b/framework/platform/bpl/cfg/uci/bpl_cfg_bridge_utils.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ * This code is subject to the terms of the BSD+Patent license.
++ * See LICENSE file for more details.
++ */
++
++#ifndef BPL_CFG_BRIDGE_UTILS_H_
++#define BPL_CFG_BRIDGE_UTILS_H_
++
++#include <string>
++
++namespace beerocks {
++namespace bpl {
++namespace bridge_cfg_utils {
++
++/**
++ * @brief Selects the private (LAN) bridge interface name.
++ *
++ * The bridge and the wired backhaul interface are independent concepts: the
++ * wired backhaul interface (e.g. a DSA port such as "wan") is a *member* of the
++ * bridge (e.g. "br-lan"). The wired backhaul interface must therefore never be
++ * an input of this function.
++ *
++ * @param configured_bridge_iface Value of the explicit bridge setting (may be empty).
++ * @param default_bridge_iface Fallback used when no bridge was configured.
++ * @return The configured bridge when set, otherwise the default.
++ */
++inline std::string select_private_bridge_iface(const std::string &configured_bridge_iface,
++                                               const std::string &default_bridge_iface)
++{
++    return configured_bridge_iface.empty() ? default_bridge_iface : configured_bridge_iface;
++}
++
++} // namespace bridge_cfg_utils
++} // namespace bpl
++} // namespace beerocks
++
++#endif // BPL_CFG_BRIDGE_UTILS_H_

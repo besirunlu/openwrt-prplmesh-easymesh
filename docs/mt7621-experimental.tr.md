@@ -13,8 +13,8 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r2.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
-| `prplmesh-mt7621-full-6.0.1-r2.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r3.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r3.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
 Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
@@ -67,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r2.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r3.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r2.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r3.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
@@ -90,9 +90,28 @@ Bu davranış **cihazda doğrulanmamıştır**.
    uci set prplmesh.radio1.hostap_iface_steer_vaps='phy1-ap0'
    uci set prplmesh.radio1.wireless_section='default_radio1'
    uci set prplmesh.radio1.wireless_device='radio1'
-   uci set prplmesh.config.backhaul_wire_iface='br-lan'
+   uci set prplmesh.config.bridge_iface='br-lan'
+   uci set prplmesh.config.backhaul_wire_iface='wan'
    uci commit prplmesh
    ```
+
+### Köprü ve kablolu backhaul portu (r3'te değişti)
+
+İki ayrı seçenektir: `bridge_iface` (mesh'i taşıyan köprü, örn. `br-lan`) ve
+`backhaul_wire_iface` (kablolu backhaul portu; köprünün **üyesi** olmalıdır,
+Zyxel Multy M1 için `wan`). r2'de ikisi karışmıştı ve süreçler ~24 sn'de bir
+yeniden başlıyordu. r3'te init betiği, port boşsa, köprüyle aynıysa veya
+`/sys/class/net/<köprü>/brif/` içinde yoksa başlamayı reddeder (`logread`,
+etiket `prplmesh`).
+
+### Köprü ve kablolu backhaul portu (r3'te değişti)
+
+İki ayrı seçenektir: `bridge_iface` (mesh'i taşıyan köprü, `br-lan`) ve
+`backhaul_wire_iface` (kablolu backhaul portu; köprünün **üyesi** olmalıdır,
+Zyxel Multy M1 için `wan`). r2'de ikisi karışmıştı ve fronthaul süreçleri
+~24 sn'de bir yeniden başlıyordu. r3'te init betiği, port boşsa, köprüyle aynıysa
+veya `/sys/class/net/<köprü>/brif/` içinde yoksa başlamayı reddeder (`logread`,
+etiket `prplmesh`). r2 için yazılmış yapılandırmalar güncellenmelidir.
 
 ## Çalıştırma ve Controller rolü
 
@@ -156,6 +175,11 @@ yüklenir (firmware yazılmaz).
   atomik davranışı cihazda denenmedi.
 - **Bağımlılık paketleri** (`reference-dependencies-*` artifact'ı) yalnızca
   referanstır; sistem kütüphanelerinin üzerine kurmayın.
+
+Ek bilgi (r2 donanım testi): `radio_max_bss=0`, `Monitor: Couldn't get NL socket`
+ve `multi_ap` değeri 0 uyarıları nl80211 HAL'ın yetenekleriyle ilgilidir ve
+zararsızdır; `ssid`/`key_passphrase` yer tutucuları agent modunda hostapd'ye
+yazılmaz.
 
 ## Fiziksel cihazda yapılması gereken testler
 

@@ -33,6 +33,14 @@ for dir in "$agent" "$full"; do
     grep -q "option management_mode 'Multi-AP-Agent'" "$config"
     grep -q "option apply_controller_wifi_config '0'" "$config"
     grep -q "option master '0'" "$config"
+    # The bridge and the wired backhaul port are independent; the port must not be the bridge.
+    grep -q "option bridge_iface 'br-lan'" "$config"
+    grep -q "option backhaul_wire_iface 'wan'" "$config"
+    grep -qxF 'PKG_RELEASE:=3' "$dir/Makefile"
+    # shellcheck disable=SC2016
+    grep -qF '/brif/$wire' "$dir/files/prplmesh.init"
+    [[ -f "$dir/patches/140-separate-bridge-and-wired-backhaul.patch" ]]
+    [[ -f "$dir/patches/150-quiet-non-multiap-bss-log.patch" ]]
 
     # Interface names must come from UCI, not be hard-coded in the init script.
     grep -qF 'prplmesh.config.mandatory_interfaces' "$dir/files/prplmesh.init"
@@ -59,5 +67,9 @@ if grep -q 'beerocks_controller' "$agent/Makefile"; then
 fi
 cmp "$agent/patches/130-stock-hostapd-reload-config.patch" \
     "$full/patches/130-stock-hostapd-reload-config.patch"
+
+for p in 140-separate-bridge-and-wired-backhaul 150-quiet-non-multiap-bss-log; do
+    cmp "$agent/patches/$p.patch" "$full/patches/$p.patch"
+done
 
 printf 'MT7621_RECIPE=PASS\n'
