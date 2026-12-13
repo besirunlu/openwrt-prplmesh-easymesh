@@ -46,6 +46,7 @@ for variant in agent full; do
     grep -q 'bool serial_stable  = false;' "$opts" || fail "$variant: serial default"
     grep -q 'bool diagnostics    = false;' "$opts" || fail "$variant: diagnostics default"
     # Only whitelisted names are readable through the interop accessor.
+    grep -q 'name != "wsc_controller_mac_override"' "$uci" || fail "$variant: override not whitelisted"
     grep -q 'name != "wsc_uuid_e_mode" && name != "wsc_serial_mode" && name != "wsc_diagnostics"' \
         "$uci" || fail "$variant: interop option whitelist missing"
     # Controller destination is still the response source address, never overridden.
@@ -56,6 +57,24 @@ for variant in agent full; do
     # Diagnostics must not print secrets or key material.
     if grep '\[interop\]' "$task" | grep -qiE 'nonce|pub_key|public_key|passphrase|psk|auth_key|key_wrap'; then
         fail "$variant: a diagnostic line mentions secret material"
+    fi
+done
+
+# Controller MAC override: only the WSC M1 may use it; the discovered identity is kept.
+for src in "${patched[@]}"; do
+    th="$src/agent/src/beerocks/slave/son_slave_thread.cpp"
+    # Default argument keeps every other caller on the discovered controller.
+    grep -q 'const sMacAddr \*wsc_m1_dst_override = nullptr' \
+        "$src/agent/src/beerocks/slave/son_slave_thread.h" || fail "override must default to null"
+    grep -q 'wsc_m1_dst_override ? \*wsc_m1_dst_override : db->controller_info.bridge_mac' "$th" ||
+        fail "WSC destination selection changed"
+    [[ $(grep -c 'wsc_m1_dst_override' "$th") -eq 2 ]] || fail "override used outside the WSC case"
+    [[ $(grep -c 'db->controller_info.bridge_mac *= src_mac;' \
+        "$src/agent/src/beerocks/slave/tasks/ap_autoconfiguration_task.cpp") -eq 1 ]] ||
+        fail "discovered controller identity must still be stored separately"
+    # The controller identity is never assigned from the override.
+    if grep -rn 'controller_info.bridge_mac *= *\(wsc_\|override\)' "$src/agent" >/dev/null; then
+        fail "override leaks into controller_info.bridge_mac"
     fi
 done
 
@@ -70,6 +89,7 @@ cat >"$work/t.cpp" <<'C'
 #include "wsc_identity.h"
 #include <cassert>
 #include <cstring>
+#include <vector>
 using namespace beerocks::wsc_identity;
 
 static std::string sha1_hex(const std::string &s)
@@ -105,6 +125,27 @@ int main()
     ff.fill(0xff);
     assert(!(uuid_from_mac(mac1) == ff));
     assert(synthetic_serial_from_al_mac(mac1) == "prplmesh-020000000001");
+
+    // Controller MAC override validation.
+    std::vector<std::array<uint8_t, 6>> local = {{{0x02, 0, 0, 0, 0, 0x01}},
+                                                 {{0x02, 0, 0, 0, 0, 0x02}}};
+    std::array<uint8_t, 6> out{};
+    auto v = [&](const char *t) { return validate_controller_mac_override(t, local, out); };
+    assert(v("") == eMacOverrideStatus::EMPTY);
+    assert(v("06:10:35:ff:e0:a4") == eMacOverrideStatus::OK); // locally administered unicast
+    assert(out[0] == 0x06 && out[5] == 0xa4);
+    assert(v("06:10:35:FF:E0:A4") == eMacOverrideStatus::OK); // case-insensitive
+    assert(v("00:00:00:00:00:00") == eMacOverrideStatus::ZERO);
+    assert(v("ff:ff:ff:ff:ff:ff") == eMacOverrideStatus::BROADCAST);
+    assert(v("01:80:c2:00:00:13") == eMacOverrideStatus::MULTICAST);
+    assert(v("33:33:00:00:00:01") == eMacOverrideStatus::MULTICAST);
+    assert(v("02:00:00:00:00:01") == eMacOverrideStatus::LOCAL_ADDRESS);
+    assert(v("02:00:00:00:00:02") == eMacOverrideStatus::LOCAL_ADDRESS);
+    assert(v("06:10:35:ff:e0") == eMacOverrideStatus::BAD_SYNTAX);
+    assert(v("06-10-35-ff-e0-a4") == eMacOverrideStatus::BAD_SYNTAX);
+    assert(v("06:10:35:ff:e0:a4 ") == eMacOverrideStatus::BAD_SYNTAX);
+    assert(v("06:10:35:ff:e0:zz") == eMacOverrideStatus::BAD_SYNTAX);
+    assert(v("0610.35ff.e0a4xx") == eMacOverrideStatus::BAD_SYNTAX);
     return 0;
 }
 C

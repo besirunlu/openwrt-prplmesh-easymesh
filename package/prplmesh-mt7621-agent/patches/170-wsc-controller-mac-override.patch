@@ -1,0 +1,317 @@
+--- a/agent/src/beerocks/slave/wsc_identity.h
++++ b/agent/src/beerocks/slave/wsc_identity.h
+@@ -167,6 +167,96 @@
+     return buf;
+ }
+ 
++/** Result of validating the experimental WSC M1 destination override. */
++enum class eMacOverrideStatus {
++    OK,
++    EMPTY,
++    BAD_SYNTAX,
++    ZERO,
++    BROADCAST,
++    MULTICAST,
++    LOCAL_ADDRESS,
++};
++
++inline const char *mac_override_status_str(eMacOverrideStatus s)
++{
++    switch (s) {
++    case eMacOverrideStatus::OK:
++        return "ok";
++    case eMacOverrideStatus::EMPTY:
++        return "not configured";
++    case eMacOverrideStatus::BAD_SYNTAX:
++        return "invalid syntax (expected xx:xx:xx:xx:xx:xx)";
++    case eMacOverrideStatus::ZERO:
++        return "all-zero address";
++    case eMacOverrideStatus::BROADCAST:
++        return "broadcast address";
++    case eMacOverrideStatus::MULTICAST:
++        return "multicast address";
++    case eMacOverrideStatus::LOCAL_ADDRESS:
++        return "address belongs to this device";
++    }
++    return "unknown";
++}
++
++/**
++ * Validate the UCI value of wsc_controller_mac_override. The value must be exactly six
++ * colon-separated hexadecimal octets naming a unicast address that is neither all-zero nor
++ * broadcast nor one of this device's own addresses (given in local_macs). A locally administered
++ * unicast address is accepted: that is what a dynamically generated controller identity looks like.
++ */
++template <typename LocalMacs>
++inline eMacOverrideStatus validate_controller_mac_override(const std::string &text,
++                                                           const LocalMacs &local_macs,
++                                                           std::array<uint8_t, 6> &out)
++{
++    if (text.empty()) {
++        return eMacOverrideStatus::EMPTY;
++    }
++    if (text.size() != 17) {
++        return eMacOverrideStatus::BAD_SYNTAX;
++    }
++    auto hex = [](char c) -> int {
++        if (c >= '0' && c <= '9')
++            return c - '0';
++        if (c >= 'a' && c <= 'f')
++            return c - 'a' + 10;
++        if (c >= 'A' && c <= 'F')
++            return c - 'A' + 10;
++        return -1;
++    };
++    std::array<uint8_t, 6> mac{};
++    for (size_t i = 0; i < 6; ++i) {
++        const size_t p = i * 3;
++        const int hi = hex(text[p]), lo = hex(text[p + 1]);
++        if (hi < 0 || lo < 0 || (i < 5 && text[p + 2] != ':')) {
++            return eMacOverrideStatus::BAD_SYNTAX;
++        }
++        mac[i] = uint8_t(hi * 16 + lo);
++    }
++    bool all_zero = true, all_ff = true;
++    for (auto b : mac) {
++        all_zero = all_zero && b == 0x00;
++        all_ff   = all_ff && b == 0xff;
++    }
++    if (all_zero) {
++        return eMacOverrideStatus::ZERO;
++    }
++    if (all_ff) {
++        return eMacOverrideStatus::BROADCAST;
++    }
++    if (mac[0] & 0x01) {
++        return eMacOverrideStatus::MULTICAST;
++    }
++    for (const auto &local : local_macs) {
++        if (std::memcmp(local.data(), mac.data(), 6) == 0) {
++            return eMacOverrideStatus::LOCAL_ADDRESS;
++        }
++    }
++    out = mac;
++    return eMacOverrideStatus::OK;
++}
++
+ } // namespace wsc_identity
+ } // namespace beerocks
+ 
+--- a/agent/src/beerocks/slave/interop_options.h
++++ b/agent/src/beerocks/slave/interop_options.h
+@@ -14,7 +14,10 @@
+ #include <bcl/network/network_utils.h>
+ #include <easylogging++.h>
+ 
++#include <algorithm>
++#include <array>
+ #include <string>
++#include <vector>
+ 
+ namespace beerocks {
+ 
+@@ -25,11 +28,14 @@
+  *  wsc_uuid_e_mode  "ff" (default, upstream: all 0xFF) | "derived" (stable UUID from the AL MAC)
+  *  wsc_serial_mode  "legacy" (default) | "stable" (hardware serial, else synthetic from AL MAC)
+  *  wsc_diagnostics  "0" (default) | "1": log discovery/identity/profile/M1/M2 details
++ *  wsc_controller_mac_override  empty (default) | unicast MAC: destination of WSC M1 only
+  */
+ struct sInteropOptions {
+     bool uuid_e_derived = false;
+     bool serial_stable  = false;
+     bool diagnostics    = false;
++    // Raw value of wsc_controller_mac_override (validated at use time); empty by default.
++    std::string controller_mac_override;
+ };
+ 
+ inline const sInteropOptions &interop_options()
+@@ -46,6 +52,9 @@
+         if (bpl::bpl_cfg_get_interop_option("wsc_diagnostics", v)) {
+             o.diagnostics = (v == "1");
+         }
++        if (bpl::bpl_cfg_get_interop_option("wsc_controller_mac_override", v)) {
++            o.controller_mac_override = v;
++        }
+         return o;
+     }();
+     return options;
+@@ -85,6 +94,50 @@
+     }
+ }
+ 
++/**
++ * Resolve the explicitly configured WSC M1 destination.
++ * Returns true and fills 'out' only when wsc_controller_mac_override holds a valid address. An
++ * invalid value is reported once per distinct problem at ERROR level and ignored, so the M1 goes
++ * to the discovered controller as without the option. Only the WSC M1 uses this; every other
++ * controller-bound message keeps using the discovered controller address.
++ */
++template <typename DB> inline bool resolve_wsc_m1_destination_override(DB &db, sMacAddr &out)
++{
++    const auto &raw = interop_options().controller_mac_override;
++    if (raw.empty()) {
++        return false;
++    }
++    std::vector<std::array<uint8_t, 6>> local;
++    auto add = [&local](const sMacAddr &m) {
++        std::array<uint8_t, 6> a;
++        std::copy(m.oct, m.oct + 6, a.begin());
++        local.push_back(a);
++    };
++    add(db->bridge.mac);
++    add(db->ethernet.wan.mac);
++    for (const auto *radio : db->get_radios_list()) {
++        add(radio->front.iface_mac);
++        add(radio->back.iface_mac);
++        for (const auto &bssid : radio->front.bssids) {
++            add(bssid.mac);
++        }
++    }
++    std::array<uint8_t, 6> mac{};
++    const auto status = wsc_identity::validate_controller_mac_override(raw, local, mac);
++    if (status != wsc_identity::eMacOverrideStatus::OK) {
++        static std::string last_reported;
++        if (last_reported != raw) {
++            last_reported = raw;
++            LOG(ERROR) << "wsc_controller_mac_override '" << raw << "' rejected: "
++                       << wsc_identity::mac_override_status_str(status)
++                       << "; WSC M1 goes to the discovered controller";
++        }
++        return false;
++    }
++    std::copy(mac.begin(), mac.end(), out.oct);
++    return true;
++}
++
+ } // namespace beerocks
+ 
+ #endif // _INTEROP_OPTIONS_H_
+--- a/framework/platform/bpl/cfg/uci/bpl_cfg.cpp
++++ b/framework/platform/bpl/cfg/uci/bpl_cfg.cpp
+@@ -816,7 +816,8 @@
+ 
+ bool bpl_cfg_get_interop_option(const std::string &name, std::string &value)
+ {
+-    if (name != "wsc_uuid_e_mode" && name != "wsc_serial_mode" && name != "wsc_diagnostics") {
++    if (name != "wsc_uuid_e_mode" && name != "wsc_serial_mode" && name != "wsc_diagnostics" &&
++        name != "wsc_controller_mac_override") {
+         return false;
+     }
+     return uci_get_option("prplmesh", "prplmesh", "config", name.c_str(), value) && !value.empty();
+--- a/framework/platform/bpl/include/bpl/bpl_cfg.h
++++ b/framework/platform/bpl/include/bpl/bpl_cfg.h
+@@ -1020,7 +1020,7 @@
+ 
+ /**
+  * @brief Reads an experimental interoperability option (wsc_uuid_e_mode, wsc_serial_mode,
+- * wsc_diagnostics). Unknown names are rejected.
++ * wsc_diagnostics, wsc_controller_mac_override). Unknown names are rejected.
+  *
+  * @param [in] name Option name.
+  * @param [out] value Option value, as configured.
+--- a/agent/src/beerocks/slave/son_slave_thread.h
++++ b/agent/src/beerocks/slave/son_slave_thread.h
+@@ -253,7 +253,8 @@
+      */
+     bool link_to_controller();
+     bool send_cmdu_to_controller(const std::string &fronthaul_iface,
+-                                 ieee1905_1::CmduMessageTx &cmdu_tx);
++                                 ieee1905_1::CmduMessageTx &cmdu_tx,
++                                 const sMacAddr *wsc_m1_dst_override = nullptr);
+ 
+     inline int get_ap_manager_fd(const std::string &fronthaul_iface)
+     {
+--- a/agent/src/beerocks/slave/son_slave_thread.cpp
++++ b/agent/src/beerocks/slave/son_slave_thread.cpp
+@@ -5531,7 +5531,8 @@
+ }
+ 
+ bool slave_thread::send_cmdu_to_controller(const std::string &fronthaul_iface,
+-                                           ieee1905_1::CmduMessageTx &cmdu_tx)
++                                           ieee1905_1::CmduMessageTx &cmdu_tx,
++                                           const sMacAddr *wsc_m1_dst_override)
+ {
+     auto db = AgentDB::get();
+     if (cmdu_tx.getMessageType() == ieee1905_1::eMessageType::VENDOR_SPECIFIC_MESSAGE) {
+@@ -5559,6 +5560,10 @@
+     case ieee1905_1::eMessageType::ASSOCIATION_STATUS_NOTIFICATION_MESSAGE:
+         dst_addr = network_utils::MULTICAST_1905_MAC_ADDR;
+         break;
++    case ieee1905_1::eMessageType::AP_AUTOCONFIGURATION_WSC_MESSAGE:
++        // Only the WSC message may be redirected, and only by an explicit override.
++        dst_addr = wsc_m1_dst_override ? *wsc_m1_dst_override : db->controller_info.bridge_mac;
++        break;
+     default:
+         dst_addr = db->controller_info.bridge_mac;
+         break;
+--- a/agent/src/beerocks/slave/tasks/ap_autoconfiguration_task.cpp
++++ b/agent/src/beerocks/slave/tasks/ap_autoconfiguration_task.cpp
+@@ -520,9 +520,18 @@
+     }
+     case ieee1905_1::eMessageType::AP_AUTOCONFIGURATION_WSC_MESSAGE: {
+         if (interop_options().diagnostics) {
++            auto db = AgentDB::get();
++            sMacAddr override_mac;
++            const bool override_active = resolve_wsc_m1_destination_override(db, override_mac);
++            // The source address is informational only: a response is accepted or rejected by
++            // the WSC authenticator check, never by its MAC.
+             LOG(INFO) << "[interop] received AP_AUTOCONFIGURATION_WSC_MESSAGE src=" << src_mac
+-                      << " dst=" << dst_mac << " (selected controller="
+-                      << AgentDB::get()->controller_info.bridge_mac << ")";
++                      << " dst=" << dst_mac
++                      << " discovered_controller=" << db->controller_info.bridge_mac
++                      << " source_is_discovered_controller="
++                      << (src_mac == db->controller_info.bridge_mac ? "yes" : "no")
++                      << " source_is_override="
++                      << (override_active ? (src_mac == override_mac ? "yes" : "no") : "n/a");
+         }
+         handle_ap_autoconfiguration_wsc(cmdu_rx);
+         return true;
+@@ -956,12 +965,25 @@
+         return false;
+     }
+ 
++    // Optional diagnostic override of the WSC M1 destination. The discovered controller identity
++    // (controller_info.bridge_mac) is left untouched and still used by all other traffic.
++    sMacAddr wsc_dst_override;
++    const bool use_wsc_dst_override = resolve_wsc_m1_destination_override(db, wsc_dst_override);
++    const sMacAddr wsc_m1_dst = use_wsc_dst_override ? wsc_dst_override : db->controller_info.bridge_mac;
++    if (use_wsc_dst_override) {
++        LOG(INFO) << "wsc_controller_mac_override active: WSC M1 for " << radio_iface
++                  << " goes to " << wsc_m1_dst << " instead of the discovered controller "
++                  << db->controller_info.bridge_mac << " (all other messages are unaffected)";
++    }
++
+     if (interop_options().diagnostics) {
+         bpl::sBoardInfo diag_board;
+         bpl::get_board_info(diag_board);
+         // No nonces, keys or credentials are logged here.
+-        LOG(INFO) << "[interop] WSC M1 for " << radio_iface << ": dst(controller)="
+-                  << db->controller_info.bridge_mac << " al_mac(M1 MAC attr)=" << db->bridge.mac
++        LOG(INFO) << "[interop] WSC M1 for " << radio_iface << ": discovered_controller="
++                  << db->controller_info.bridge_mac << " wsc_m1_dst=" << wsc_m1_dst
++                  << " (override " << (use_wsc_dst_override ? "active" : "inactive")
++                  << ") al_mac(M1 MAC attr)=" << db->bridge.mac
+                   << " radio_uid=" << radio->front.iface_mac << " uuid_e_mode="
+                   << (interop_options().uuid_e_derived ? "derived" : "ff") << " uuid_e="
+                   << (interop_options().uuid_e_derived
+@@ -1042,7 +1064,8 @@
+         }
+ 
+         LOG(INFO) << "Configured as non-prplMesh, not sending SLAVE_JOINED_NOTIFICATION";
+-        m_btl_ctx.send_cmdu_to_controller(radio_iface, m_cmdu_tx);
++        m_btl_ctx.send_cmdu_to_controller(radio_iface, m_cmdu_tx,
++                                          use_wsc_dst_override ? &wsc_dst_override : nullptr);
+         LOG(DEBUG) << "sending WSC M1 Size=" << m_cmdu_tx.getMessageLength();
+         return true;
+     }
+@@ -1166,7 +1189,8 @@
+             m_cmdu_tx, ieee1905_1::eMessageType::AP_AUTOCONFIGURATION_WSC_MESSAGE)) {
+         LOG(ERROR) << "Failed adding few TLVs in AP_AUTOCONFIGURATION_WSC_MESSAGE";
+     }
+-    m_btl_ctx.send_cmdu_to_controller(radio_iface, m_cmdu_tx);
++    m_btl_ctx.send_cmdu_to_controller(radio_iface, m_cmdu_tx,
++                                      use_wsc_dst_override ? &wsc_dst_override : nullptr);
+     LOG(DEBUG) << "sending WSC M1 Size=" << m_cmdu_tx.getMessageLength();
+     return true;
+ }

@@ -13,8 +13,8 @@ Hedef: `ramips/mt7621`, `mipsel_24kc`, OpenWrt 25.12.6 (kernel 6.12, musl, APK).
 
 | Paket | İçerik | Sıkıştırılmış | Kurulu |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r4.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
-| `prplmesh-mt7621-full-6.0.1-r4.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r5.apk` | Yalnızca Agent (`BUILD_CONTROLLER=OFF`), boyut için optimize (`-Os`, gc-sections) | ≈ 1,95 MB | ≈ 8,30 MB |
+| `prplmesh-mt7621-full-6.0.1-r5.apk` | Controller + Agent | ≈ 3,56 MB | ≈ 14,63 MB |
 
 Kesin SHA256 değerleri her CI derlemesinde (`SHA256SUMS`) ve pre-release notlarında yayınlanır.
 
@@ -67,10 +67,10 @@ Bu davranış **cihazda doğrulanmamıştır**.
    depodan gelir):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r4.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r4.apk    # SHA256SUMS ile karşılaştırın
+   scp -O prplmesh-mt7621-agent-6.0.1-r5.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r5.apk    # SHA256SUMS ile karşılaştırın
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r4.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r5.apk
    ```
 
    Kurulum servisi **başlatmaz**: `enabled='0'` olduğu için init betiği hiçbir
@@ -125,6 +125,12 @@ seferinde tek seçeneği değiştirip `/etc/init.d/prplmesh restart` çalıştı
 - `wsc_serial_mode`: `legacy` (varsayılan) veya `stable` (donanım seri numarası, yoksa `prplmesh-<AL MAC>`).
 - `multi_ap_profile`: `2` (varsayılan), `1` (Profile 1 uyumluluk testi) veya `3`.
 - `wsc_diagnostics`: `1` ise `[interop]` günlükleri (controller kimliği, profil, M1/M2); gizli anahtarlar yazılmaz.
+
+`wsc_controller_mac_override` (r5, varsayılan boş): **tanı deneyi, doğrulanmış bir
+çözüm değil.** Geçerli bir unicast MAC verilirse yalnızca WSC M1 bu adrese
+gönderilir; keşfedilen controller kimliği ayrı tutulur ve diğer tüm trafik
+değişmez. Sıfır, broadcast, multicast, cihazın kendi adresleri ve hatalı sözdizimi
+reddedilir. M2 kaynak MAC'e göre değil, WSC kimlik doğrulamasıyla kabul edilir.
 
 M1 MAC özniteliği AL MAC olarak kalır. Controller hedefi, yanıtın Ethernet kaynak
 adresidir ve değiştirilmez. Başarılı onboarding yalnızca M2 alınıp işlendiğinde

@@ -14,8 +14,8 @@ The original `prplmesh-stock` recipe (aarch64 targets) is left untouched.
 
 | Package | Contents | Compressed | Installed |
 |---|---|---|---|
-| `prplmesh-mt7621-agent-6.0.1-r4.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
-| `prplmesh-mt7621-full-6.0.1-r4.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
+| `prplmesh-mt7621-agent-6.0.1-r5.apk` | Agent only (`BUILD_CONTROLLER=OFF`), size-optimised | ≈ 1.95 MB | ≈ 8.30 MB |
+| `prplmesh-mt7621-full-6.0.1-r5.apk` | Controller + Agent | ≈ 3.56 MB | ≈ 14.63 MB |
 
 The authoritative SHA256 values, sizes and ELF checks are published with each
 CI build (`SHA256SUMS`, `BUILD-INFO.txt`) and in the pre-release notes.
@@ -82,10 +82,10 @@ This behaviour is **not validated on hardware**.
    has Internet access):
 
    ```sh
-   scp -O prplmesh-mt7621-agent-6.0.1-r4.apk root@<AP-IP>:/tmp/
-   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r4.apk   # compare with SHA256SUMS
+   scp -O prplmesh-mt7621-agent-6.0.1-r5.apk root@<AP-IP>:/tmp/
+   sha256sum /tmp/prplmesh-mt7621-agent-6.0.1-r5.apk   # compare with SHA256SUMS
    apk update
-   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r4.apk
+   apk add --allow-untrusted /tmp/prplmesh-mt7621-agent-6.0.1-r5.apk
    ```
 
    Installation does **not** start the service: with `enabled='0'` the init
@@ -145,6 +145,7 @@ unmodified upstream behaviour.** Change one option at a time, then
 | `wsc_serial_mode` | `legacy`, `stable` | Serial number in WSC M1 and the Device Inventory TLV. `legacy` is the previous behaviour. `stable` uses the hardware serial number from the device tree when present, otherwise the documented synthetic identifier `prplmesh-<AL MAC as 12 lower-case hex digits>`. |
 | `multi_ap_profile` | `2`, `1`, `3` | Profile the agent presents. With `1` the agent omits the Profile TLV in AP-Autoconfiguration Search and Topology Response and caps the controller profile at 1, so no Profile 2 TLVs (Profile-2 AP Capability, AP Radio Advanced Capabilities) are sent in M1. Advertised profile and transmitted TLVs stay consistent. |
 | `wsc_diagnostics` | `0`, `1` | Logs `[interop]` lines to `logread`: the AP-Autoconfiguration Response source MAC, its relation to the 1905.1 neighbors learned from Topology Discovery (equal to a neighbor AL MAC, equal to a neighbor transmitting interface MAC, or neither), profiles on both sides, the M1 destination, AL MAC, UUID-E, serial and whether Profile 2 TLVs are included, received WSC messages (source, destination) and M2 timeouts. Nonces, public keys and credentials are never logged. |
+| `wsc_controller_mac_override` | empty, or a unicast MAC | **Diagnostic experiment, not a confirmed fix.** Empty (default): the WSC M1 goes to the discovered AP-Autoconfiguration responder. When set to a valid address, only the WSC M1 is sent there instead. Rejected (logged at ERROR, the discovered controller is used): wrong syntax (exactly `xx:xx:xx:xx:xx:xx`), all-zero, broadcast, multicast and any address of this device (bridge/AL MAC, wired port, radio, BSSID). No address is built in. |
 
 Notes:
 
@@ -161,6 +162,33 @@ Notes:
 - Controller-driven Wi-Fi configuration remains disabled by default
   (`apply_controller_wifi_config=0`). A missing M2 is reported as a timeout,
   never as successful onboarding.
+
+The r4 hardware test showed the controller's responder MAC changing when the
+Huawei EasyMesh service is toggled (responder `F2:92:…`, later `06:10:…`, while
+the topology AL MAC stayed the same) and M1 messages sent to the responder
+never being answered. `wsc_controller_mac_override` lets you send the M1 to a
+different address, for example the topology AL MAC, to test whether the
+responder address is the problem. Behaviour of the override:
+
+- The discovered controller identity (`controller_info.bridge_mac`) is kept
+  separately and is **not** changed. All other controller-bound traffic
+  (capability reports, topology and so on) still uses the discovered address;
+  nothing else is redirected automatically.
+- The log shows both addresses: with the override active an INFO line
+  `wsc_controller_mac_override active: WSC M1 ... goes to <override> instead of
+  the discovered controller <discovered>`; with `wsc_diagnostics=1` the M1 line
+  has `discovered_controller=` and `wsc_m1_dst=` separately.
+- Incoming WSC messages are not filtered by source MAC: the agent accepts an
+  M2 only if the WSC authenticator and nonces verify, so a response from the
+  override address, the discovered address or any other address is processed
+  identically and WSC authentication is not weakened. With
+  `wsc_diagnostics=1` the log states whether the source equals the discovered
+  controller or the override.
+- AP-Autoconfiguration Renew messages are still matched against the
+  discovered controller identity and are ignored if they come from another AL
+  MAC.
+- Controller-driven Wi-Fi configuration remains disabled by default, and an
+  M2 that never arrives is never reported as successful onboarding.
 
 Suggested sequence on the device (restart between steps, capture with
 `wsc_diagnostics=1`): baseline; `wsc_uuid_e_mode=derived`; add
