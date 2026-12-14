@@ -1,8 +1,8 @@
 EXPERIMENTAL: not validated on physical hardware or against any EasyMesh controller.
-Package: prplmesh-mt7621-agent-6.0.1-r11 (prplmesh-mt7621-agent-6.0.1-r11.apk)
+Package: prplmesh-mt7621-agent-6.0.1-r12 (prplmesh-mt7621-agent-6.0.1-r12.apk)
 Target: ramips/mt7621, mipsel_24kc, OpenWrt 25.12.6
-Source commit: 4287a8efe36f769c815e083bb21565806fa4d8e2
-Compressed size (bytes): 1968247
+Source commit: 039891c3f2b4cda0e4e4ea810764a3083af1070f
+Compressed size (bytes): 1968581
 Installed size (bytes): 8366471
 
 ELF check (class/data/machine and NEEDED libraries):
